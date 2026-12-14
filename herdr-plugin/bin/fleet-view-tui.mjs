@@ -1,0 +1,350 @@
+#!/usr/bin/env node
+/**
+ * Multi-Fleet View TUI — Herdr docked side-panel plugin.
+ * Zero external dependencies (pure Node.js + ANSI).
+ *
+ * Reads ALL active fleets in `~/.fleet/fleets/*.json` (falling back to legacy `fleet/state.json`
+ * or `FLEET_STATE_FILE`), aggregates Needs You questions, open PRs, live hc agents, Claude quota,
+ * and machine health in one panel.
+ *
+ * Keys: q = quit, r = refresh now, j/k or Up/Down = scroll.
+ * Pass `--once` to render a single frame to stdout and exit.
+ */
+
+import { execSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { FLEETS_DIR, LEGACY_STATE_PATH, listAllFleets, readStateUnlocked } from "../../fleet/state.mjs";
+import { formatQuotaSummary, readClaudeQuota } from "../../fleet/quota.mjs";
+
+const ONCE = process.argv.includes("--once");
+const FACTORY_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const WORKSPACES_PATHS = [
+  path.join(process.env.FLEET_HOME || path.join(os.homedir(), ".fleet"), "workspaces.json"),
+  path.join(FACTORY_DIR, "fleet", "workspaces.json"),
+];
+
+const R = "\x1b[0m";
+const BOLD = "\x1b[1m";
+const DIM = "\x1b[2m";
+const CYAN = "\x1b[36m";
+const GREEN = "\x1b[32m";
+const YELLOW = "\x1b[33m";
+const RED = "\x1b[31m";
+const WHITE = "\x1b[37m";
+
+let scrollOffset = 0;
+let prCache = { at: 0, items: [], key: "" };
+let hcCache = { at: 0, terminals: [], machines: [], ok: false };
+
+function safeExec(cmd, timeout = 2500, cwd = undefined) {
+  try {
+    return execSync(cmd, { encoding: "utf8", timeout, cwd, stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return "";
+  }
+}
+
+function loadFleets() {
+  if (process.env.FLEET_STATE_FILE) {
+    const p = process.env.FLEET_STATE_FILE;
+    const mtimeMs = fs.existsSync(p) ? fs.statSync(p).mtimeMs : Date.now();
+    return [{ path: p, mtimeMs, state: readStateUnlocked(p) }];
+  }
+  const all = listAllFleets({ fleetsDir: FLEETS_DIR, includeLegacy: true });
+  if (all.length > 0) return all;
+  return [{ path: LEGACY_STATE_PATH, mtimeMs: Date.now(), state: readStateUnlocked(LEGACY_STATE_PATH) }];
+}
+
+function getMachineStats() {
+  const totalGB = os.totalmem() / 1024 ** 3;
+  let usedGB = (os.totalmem() - os.freemem()) / 1024 ** 3;
+  if (process.platform === "darwin") {
+    const vm = safeExec("vm_stat");
+    const pm = vm.match(/page size of (\d+) bytes/);
+    const ps = pm ? Number(pm[1]) : 16384;
+    const grab = (k) => {
+      const m = vm.match(new RegExp(`${k}:\\s+(\\d+)\\.`));
+      return m ? Number(m[1]) * ps : 0;
+    };
+    const freeBytes = grab("Pages free") + grab("Pages speculative") + grab("Pages inactive");
+    if (freeBytes > 0) usedGB = Math.max(0, (os.totalmem() - freeBytes) / 1024 ** 3);
+  }
+  const ramPct = Math.min(100, Math.round((usedGB / totalGB) * 100));
+  const cpuCores = os.cpus().length || 1;
+  const load1 = os.loadavg()[0] || 0;
+  const cpuPct = Math.min(100, Math.round((load1 / cpuCores) * 100));
+
+  let diskFreeGB = 0;
+  const df = safeExec(`df -k "${process.cwd()}"`);
+  if (df) {
+    const last = df.split("\n").pop().trim().split(/\s+/);
+    diskFreeGB = Math.round(Number(last[3]) / (1024 * 1024));
+  }
+  const procs = safeExec("pgrep -f '(claude|codex|herdr)' | wc -l");
+  const agentProcs = Number(procs) || 0;
+  return { totalGB, usedGB, ramPct, cpuPct, diskFreeGB, agentProcs };
+}
+
+function resolveTargetRepo(stateData) {
+  if (stateData?.targetRepo) return { repo: stateData.targetRepo, cwd: stateData.targetCwd || null };
+  if (stateData?.targetCwd && fs.existsSync(stateData.targetCwd)) return { repo: "", cwd: stateData.targetCwd };
+  for (const wsPath of WORKSPACES_PATHS) {
+    try {
+      const ws = JSON.parse(fs.readFileSync(wsPath, "utf8")).workspaces || {};
+      const entry = stateData?.targetWorkspace ? ws[stateData.targetWorkspace] : null;
+      if (entry?.githubRepo) return { repo: entry.githubRepo, cwd: entry.path || null };
+      if (entry?.path && fs.existsSync(entry.path)) return { repo: "", cwd: entry.path };
+    } catch {
+      // ignore missing/unreadable registry
+    }
+  }
+  return { repo: "", cwd: process.cwd() };
+}
+
+function getHcSnapshot() {
+  const now = Date.now();
+  if (now - hcCache.at < 2000) return hcCache;
+  const raw = safeExec("hc ls --json", 2000);
+  if (!raw) {
+    hcCache = { at: now, terminals: [], machines: [], ok: false };
+    return hcCache;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    hcCache = {
+      at: now,
+      terminals: Array.isArray(parsed.terminals) ? parsed.terminals : [],
+      machines: Array.isArray(parsed.machines) ? parsed.machines : [],
+      ok: true,
+    };
+  } catch {
+    hcCache = { at: now, terminals: [], machines: [], ok: false };
+  }
+  return hcCache;
+}
+
+function getOpenPRs(fleets) {
+  const codeTargets = [];
+  const seen = new Set();
+  for (const { state } of fleets) {
+    if (state.kind === "local") continue;
+    const t = resolveTargetRepo(state);
+    const k = t.repo || t.cwd || "";
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    codeTargets.push(t);
+  }
+  const key = codeTargets.map((t) => t.repo || t.cwd).join("|");
+  const now = Date.now();
+  if (now - prCache.at < 30_000 && prCache.key === key) return prCache;
+
+  const items = [];
+  for (const target of codeTargets.slice(0, 3)) {
+    let raw = "";
+    if (target.repo) {
+      raw = safeExec(`gh pr list -R "${target.repo}" --limit 5 --json number,title,headRefName,isDraft`, 4000);
+    } else if (target.cwd && fs.existsSync(target.cwd)) {
+      raw = safeExec("gh pr list --limit 5 --json number,title,headRefName,isDraft", 4000, target.cwd);
+    }
+    try {
+      const parsed = raw ? JSON.parse(raw) : [];
+      for (const pr of parsed) {
+        items.push({ ...pr, repoLabel: target.repo ? target.repo.split("/").pop() : path.basename(target.cwd) });
+      }
+    } catch {
+      // ignore
+    }
+  }
+  prCache = { at: now, items, key };
+  return prCache;
+}
+
+function bar(pct, width, color) {
+  const filled = Math.max(0, Math.min(width, Math.round((pct / 100) * width)));
+  return `${color}${"█".repeat(filled)}${DIM}${"░".repeat(width - filled)}${R}`;
+}
+
+function rule(title, width, right = "") {
+  const cleanRight = right ? ` ${right}` : "";
+  const left = `${BOLD}${CYAN}${title}${R} `;
+  const used = title.length + 1 + cleanRight.length;
+  const dashes = Math.max(2, width - used);
+  return `${left}${DIM}${"─".repeat(dashes)}${cleanRight}${R}`;
+}
+
+function trunc(str, max) {
+  if (str.length <= max) return str;
+  return str.slice(0, Math.max(1, max - 1)) + "…";
+}
+
+function statusBadge(st) {
+  switch (st) {
+    case "done": return `${GREEN}✓ done${R}`;
+    case "running":
+    case "working": return `${YELLOW}▶ running${R}`;
+    case "verifying": return `${CYAN}◎ verifying${R}`;
+    case "blocked": return `${RED}⏸ blocked${R}`;
+    case "stale": return `${DIM}◌ stale${R}`;
+    case "failed": return `${RED}✗ failed${R}`;
+    case "error": return `${RED}✗ error${R}`;
+    case "idle": return `${DIM}○ idle${R}`;
+    default: return `${DIM}○ queued${R}`;
+  }
+}
+
+function renderLines(width) {
+  const fleets = loadFleets();
+  const latestMtime = Math.max(...fleets.map((f) => f.mtimeMs), Date.now());
+  const allLanes = fleets.flatMap((f) => (f.state.lanes || []).map((l) => ({ ...l, fleetId: f.state.fleetId })));
+  const openQs = fleets.flatMap((f) =>
+    (f.state.questions || []).filter((q) => !q.answered).map((q) => ({ ...q, fleetId: f.state.fleetId })),
+  );
+  const answered = fleets.reduce(
+    (acc, f) => acc + Number(f.state.answeredCount || 0) + (f.state.questions || []).filter((q) => q.answered).length,
+    0,
+  );
+  const stats = getMachineStats();
+  const prs = getOpenPRs(fleets);
+  const hcSnap = getHcSnapshot();
+  const quotaStr = formatQuotaSummary(readClaudeQuota());
+
+  const hcAgents = hcSnap.terminals.filter(
+    (t) =>
+      t.template ||
+      t.name ||
+      t.status ||
+      ["claude", "claude-code", "codex", "pi"].includes(String(t.agent || "").toLowerCase()),
+  );
+  const hcShells = Math.max(0, hcSnap.terminals.length - hcAgents.length);
+  const connectedMachines = hcSnap.machines.filter((m) => m.state === "connected").map((m) => m.name);
+
+  const active = allLanes.filter((l) => ["running", "working", "verifying"].includes(l.status)).length;
+  const queued = allLanes.filter((l) => l.status === "queued").length;
+  const done = allLanes.filter((l) => l.status === "done").length;
+
+  const lines = [];
+  lines.push(`${BOLD}${WHITE}♦ MULTI-FLEET${R} ${CYAN}${fleets.length} fleet(s)${R}   ${active > 0 ? `${GREEN}● ${active} active${R}` : `${DIM}○ idle${R}`} · ${YELLOW}${queued} queued${R} · ${CYAN}${done} done${R}`);
+  if (quotaStr) lines.push(`${DIM}quota: ${quotaStr}${R}`);
+  lines.push("");
+
+  lines.push(rule("NEEDS YOU", width, `${openQs.length} open · ${answered} answered`));
+  if (openQs.length === 0) {
+    lines.push(`  ${GREEN}✓ Nothing needs you${R}`);
+  } else {
+    for (const q of openQs.slice(0, 6)) {
+      lines.push(`  ${RED}!${R} ${BOLD}[${q.fleetId}:${q.id || "q"}]${R} ${trunc(String(q.text || ""), width - 16)}`);
+    }
+  }
+  lines.push("");
+
+  lines.push(rule("FLEETS", width, `${fleets.length} tracked`));
+  for (const { state } of fleets) {
+    const fLanes = state.lanes || [];
+    const fActive = fLanes.filter((l) => ["running", "working", "verifying"].includes(l.status)).length;
+    const fDone = fLanes.filter((l) => l.status === "done").length;
+    const kindBadge = state.kind === "local" ? `${DIM}[local]${R}` : `${CYAN}[code]${R}`;
+    const ms = state.milestone ? ` · ${trunc(state.milestone, 24)}` : "";
+    lines.push(`  ${BOLD}${state.fleetId || state.targetWorkspace || "default"}${R} ${kindBadge} ${GREEN}${fActive}▶${R} ${DIM}${fDone}/${fLanes.length} done${ms}${R}`);
+    for (const l of fLanes.filter((x) => x.status !== "done").slice(0, 4)) {
+      const note = l.note ? ` ${DIM}${trunc(l.note, Math.max(8, width - 44))}${R}` : "";
+      lines.push(`    ${BOLD}${l.id}${R} ${trunc(String(l.title || ""), 20)} ${statusBadge(l.status)}${note}`);
+    }
+  }
+  lines.push("");
+
+  lines.push(rule("PULL REQUESTS", width, `${prs.items.length} open`));
+  if (prs.items.length === 0) {
+    lines.push(`  ${DIM}no open PRs${R}`);
+  } else {
+    for (const pr of prs.items.slice(0, 8)) {
+      const draftTag = pr.isDraft ? `${DIM}[draft] ${R}` : "";
+      lines.push(`  ${CYAN}#${pr.number}${R} ${DIM}${pr.repoLabel}${R} ${draftTag}${trunc(pr.title || "", Math.max(12, width - 26))}`);
+    }
+  }
+  lines.push("");
+
+  const remoteTag = connectedMachines.length > 0 ? ` · remote: ${connectedMachines.join(",")}` : "";
+  lines.push(rule("HC AGENTS", width, `${hcAgents.length} live · ${hcShells} shells${remoteTag}`));
+  if (!hcSnap.ok) {
+    lines.push(`  ${DIM}hc unavailable${R}`);
+  } else if (hcAgents.length === 0) {
+    lines.push(`  ${DIM}No active hc agents (${hcShells} idle shells${remoteTag})${R}`);
+  } else {
+    for (const a of hcAgents.slice(0, 10)) {
+      const label = a.name || a.template || a.agent || "agent";
+      const where = a.where || path.basename(a.cwd || "");
+      const st = a.status || (a.state === "live" ? "running" : "done");
+      lines.push(`  ${BOLD}${CYAN}${a.address}${R} ${trunc(String(label), 18)} ${statusBadge(st)} ${DIM}${trunc(where, Math.max(8, width - 42))}${R}`);
+    }
+  }
+  lines.push("");
+
+  const barW = Math.max(12, Math.min(36, width - 26));
+  const ramColor = stats.ramPct >= 95 ? RED : stats.ramPct >= 80 ? YELLOW : GREEN;
+  const cpuColor = stats.cpuPct >= 85 ? RED : stats.cpuPct >= 60 ? YELLOW : GREEN;
+  lines.push(rule("MACHINE", width, `CPU ${stats.cpuPct}% · RAM ${stats.ramPct}% · Disk ${stats.diskFreeGB}G free`));
+  lines.push(`  CPU ${bar(stats.cpuPct, barW, cpuColor)} ${String(stats.cpuPct).padStart(3)}%`);
+  lines.push(`  RAM ${bar(stats.ramPct, barW, ramColor)} ${stats.usedGB.toFixed(1)}/${stats.totalGB.toFixed(0)} GB`);
+  lines.push(`  ${DIM}agent processes: ${stats.agentProcs} · hc terminals: ${hcSnap.terminals.length}${remoteTag}${R}`);
+
+  const ageSec = Math.max(0, Math.round((Date.now() - latestMtime) / 1000));
+  const ageStr = ageSec < 60 ? `${ageSec}s ago` : `${Math.round(ageSec / 60)}m ago`;
+  lines.push("");
+  lines.push(`${DIM}${FLEETS_DIR} · updated ${ageStr}${R}`);
+  lines.push(`${DIM}q quit · r refresh · j/k scroll${R}`);
+  return lines;
+}
+
+function draw() {
+  const width = Math.max(44, (process.stdout.columns || 78) - 1);
+  const height = process.stdout.rows || 40;
+  const lines = renderLines(width);
+  if (ONCE) {
+    process.stdout.write(lines.join("\n") + "\n");
+    return;
+  }
+  const maxScroll = Math.max(0, lines.length - height);
+  scrollOffset = Math.max(0, Math.min(scrollOffset, maxScroll));
+  const visible = lines.slice(scrollOffset, scrollOffset + height);
+  process.stdout.write("\x1b[2J\x1b[H" + visible.join("\n"));
+}
+
+if (ONCE) {
+  draw();
+  process.exit(0);
+}
+
+process.stdout.write("\x1b[?1049h\x1b[?25l");
+if (process.stdin.isTTY) {
+  process.stdin.setRawMode(true);
+  process.stdin.resume();
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (key) => {
+    if (key === "q" || key === "\u0003") cleanup();
+    else if (key === "r") {
+      prCache.at = 0;
+      draw();
+    } else if (key === "j" || key === "\x1b[B") {
+      scrollOffset += 1;
+      draw();
+    } else if (key === "k" || key === "\x1b[A") {
+      scrollOffset = Math.max(0, scrollOffset - 1);
+      draw();
+    }
+  });
+}
+
+function cleanup() {
+  process.stdout.write("\x1b[?25h\x1b[?1049l");
+  process.exit(0);
+}
+
+process.on("SIGINT", cleanup);
+process.on("SIGTERM", cleanup);
+process.stdout.on("resize", draw);
+
+draw();
+setInterval(draw, 2000);

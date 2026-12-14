@@ -1,0 +1,12 @@
+id = "software-factory.fleet-view"
+name = "fleet-view-tui"
+version = "0.1.0"
+min_herdr_version = "0.9.3"
+platforms = ["macos", "linux"]
+description = "Docked Multi-Fleet View TUI side panel for Herdr rendering ~/.fleet/fleets/*.json lanes, questions, PRs, machine RAM/CPU, quota, crons, and live hc agents."
+
+[[panes]]
+id = "pane"
+title = "fleet-view-tui"
+placement = "split"
+command = ["bin/fleet-view-tui.mjs"]

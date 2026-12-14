@@ -1,0 +1,30 @@
+{
+  "pollIntervalSeconds": 30,
+  "controlMode": {
+    "default": "admission-control",
+    "criticalAction": "pause-newest-lane-never-delete"
+  },
+  "limits": {
+    "ramMaxUsedPct": 95,
+    "diskMinFreeGB": 10,
+    "maxConcurrentLanes": 6,
+    "askUserAboveTotalAgents": 10
+  },
+  "dockerLaneDefaults": {
+    "cpus": 2,
+    "memoryGB": 4
+  },
+  "autoCleanup": {
+    "requireAll": [
+      "status_in_done_failed_cancelled",
+      "report_md_collected",
+      "changes_applied_or_discarded",
+      "idle_minutes_gte_30"
+    ],
+    "idleMinutes": 30,
+    "retainFailedHours": 24
+  },
+  "reportOnlyNeverDelete": [
+    "~/.claude/projects"
+  ]
+}

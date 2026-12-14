@@ -1,0 +1,9 @@
+# Live runtime state (keeps git history clean while fleet-view-tui ticks every 2s)
+fleet/state.json
+fleet/workspaces.json
+fleet/.launch.lock
+.DS_Store
+# Review reports and briefs (local)
+fleet/reviews/
+# Active feature pointer (local runtime)
+.specify/feature.json
