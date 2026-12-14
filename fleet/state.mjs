@@ -13,6 +13,7 @@
  *   node fleet/state.mjs [--fleet <id>] set-lane   --id <id> --title "<title>" --status queued|running|verifying|blocked|failed|stale|done [--note "<note>"] [--terminal <hc-id>]
  *   node fleet/state.mjs [--fleet <id>] remove-lane --id <id>
  *   node fleet/state.mjs [--fleet <id>] set-gate   --gate <name> --status pass|fail|skipped --sha <headSha> [--report <path>] [--note "<text>"]
+ *   node fleet/state.mjs [--fleet <id>] carry-gate --gate <name> --to <headSha> --reason "<why untouched>" [--from <prevSha>]
  *   node fleet/state.mjs [--fleet <id>] check-ready --sha <headSha> [--ui] [--models] [--no-e2e] [--no-formal]
  *   node fleet/state.mjs [--fleet <id>] ask        --id <id> --text "<question>"
  *   node fleet/state.mjs [--fleet <id>] answer     --id <id>
@@ -231,6 +232,50 @@ export function reconcileFleet(statePath = resolveStatePath(), { getLiveTerminal
 }
 
 /**
+ * Carries forward an already-passing gate from `prevSha` to `to` when a narrow repair commit
+ * did not touch files in that gate's scope. Refuses if the gate has no prior pass, if `from`
+ * does not match the recorded pass SHA, or if `reason` is empty.
+ */
+export function carryForwardGate(state, { gate, from = "", to = "", reason = "" } = {}) {
+  const cleanGate = String(gate || "").trim();
+  const cleanTo = String(to || "").trim();
+  const cleanFrom = String(from || "").trim();
+  const cleanReason = String(reason || "").trim();
+  if (!cleanGate) return { ok: false, error: "carry-gate requires --gate" };
+  if (!cleanTo) return { ok: false, error: "carry-gate requires --to <headSha>" };
+  if (!cleanReason) return { ok: false, error: "carry-gate requires non-empty --reason" };
+
+  const prev = state.gates?.[cleanGate];
+  if (!prev) {
+    return { ok: false, error: `Cannot carry forward '${cleanGate}': no recorded gate result` };
+  }
+  if (prev.status !== "pass") {
+    return {
+      ok: false,
+      error: `Cannot carry forward '${cleanGate}': prior status is '${prev.status}', not 'pass'`,
+    };
+  }
+  if (cleanFrom && prev.sha !== cleanFrom) {
+    return {
+      ok: false,
+      error: `Cannot carry forward '${cleanGate}': recorded pass SHA '${prev.sha || "none"}' does not match --from '${cleanFrom}'`,
+    };
+  }
+  const sourceSha = prev.carriedFrom || prev.sha || cleanFrom;
+  state.gates ||= {};
+  state.gates[cleanGate] = {
+    status: "pass",
+    sha: cleanTo,
+    carriedFrom: sourceSha,
+    carryReason: cleanReason,
+    report: prev.report || "",
+    note: `carried from ${sourceSha || "prior pass"}: ${cleanReason}`,
+    updatedAt: Date.now(),
+  };
+  return { ok: true, gate: cleanGate, carriedFrom: sourceSha, sha: cleanTo, reason: cleanReason };
+}
+
+/**
  * Checks VerificationGateAndMessaging.tla's NoPrematureReady invariant:
  * every required gate must have status === "pass" at the CURRENT headSha.
  */
@@ -282,7 +327,7 @@ function runCli() {
   const [cmd, ...rest] = cleaned;
   if (!cmd || cmd === "--help" || cmd === "-h") {
     console.log(
-      "Commands: list, show, set-target, set-orch, set-lane, remove-lane, set-gate, check-ready, ask, answer, set-cron, clear-crons, reconcile, archive",
+      "Commands: list, show, set-target, set-orch, set-lane, remove-lane, set-gate, carry-gate, check-ready, ask, answer, set-cron, clear-crons, reconcile, archive",
     );
     process.exit(0);
   }
@@ -325,6 +370,9 @@ function runCli() {
       schedule: { type: "string" },
       gate: { type: "string" },
       sha: { type: "string" },
+      from: { type: "string" },
+      to: { type: "string" },
+      reason: { type: "string" },
       report: { type: "string" },
       ui: { type: "boolean" },
       e2e: { type: "boolean" },
@@ -449,6 +497,21 @@ function runCli() {
         };
       }, statePath);
       break;
+
+    case "carry-gate": {
+      let result = { ok: false, error: "carry-gate did not execute" };
+      updateStateFile((state) => {
+        result = carryForwardGate(state, {
+          gate: values.gate || "",
+          from: values.from || "",
+          to: values.to || values.sha || "",
+          reason: values.reason || "",
+        });
+      }, statePath);
+      console.log(JSON.stringify(result, null, 2));
+      process.exit(result.ok ? 0 : 1);
+      break;
+    }
 
     case "ask":
       if (!values.id || !values.text) {

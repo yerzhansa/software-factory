@@ -51,9 +51,11 @@ From now until the user says otherwise, you are the **fleet orchestrator** runni
 4. **Stay always reachable (non-blocking slow commands):**
    - Running `gh run watch` or long tests directly in your own shell blocks incoming `hc send` messages! Launch slow waits as background terminals (`hc run --bg --rm --no-notify --name ci-watch -- gh run watch <id> --exit-status`) and wait with **one** `hc wait --children any` per tool call.
 
-## 3. Concurrency & Heavy-Run Slot Lock
+## 3. Concurrency, Shared Builds & Heavy-Run Slot Lock
 
-- Run `node ~/.software-factory/fleet/governor.mjs --check --cwd <repo>` before every wave (cap ≤6 concurrent worker lanes; offload to `--on <remote-machine>` when connected).
+- Run `node ~/.software-factory/fleet/governor.mjs --check --cwd <repo>` before every wave (cap ≤6 concurrent worker lanes).
+- **Auto-offload to connected remote machines:** Check `hc ls --json` (`machines[]`) before launching heavy waves. Whenever a connected peer machine is available (e.g. `mbp14`), offload heavy builds, E2E suites, or TLC lanes via `--on <machine>` instead of piling everything onto the local host.
+- **Shared built worktree per `headSha` (zero redundant builds):** Before launching parallel read-only verification lanes, prepare & build `<headSha>` **once** in `<repo>/.worktrees/gate/head-<shortSha>` (and `origin/main` once in `<repo>/.worktrees/gate/base-main` if regression/video needs a baseline). Point all read-only verifiers (`spec-verification`, `e2e-video-verification`, `design-diff`, `regression-check`, `local-subsystem-models`, `formal-verification`) at that shared read-only build instead of running 6–8 separate `pnpm install && pnpm -r build` jobs behind the slot lock.
 - Every heavy local build, E2E run, or TLC check inside workers MUST run through the atomic slot lock (max 2 concurrent locally, `nvm`-safe `PATH`, crash-safe stale-PID recovery):
   ```bash
   node ~/.software-factory/fleet/slot-lock.mjs run --label <lane> -- <command...>
@@ -86,13 +88,18 @@ Spawn independent, fresh, isolated verification lanes in parallel (using `review
 | **6** | `formal-verification` | Every umbrella PR, AND any single PR touching state machines, concurrency, queues, sync, persistence, money/credits, or parsers | Runs automatically with the prompt: *"Find all implicit state machines and invariants; formally prove them or find counterexamples"* using **`/create-formal-verification-skill`** and **`/statechart`** natively from `~/.agents/skills/`. Chooses TLA+/TLC (≤12 vars, ≤10M states, ≤5 min) for ordering/concurrency/crash protocols OR **`fast-check` (`fc.commands` + `fc.scheduler()`) / fuzzing** on **real code** for data/race/parser invariants. Every proved property MUST pass the **"able to fail"** planted-break check; persists top 1–3 as local `verify-<area>` skills. |
 | **7** | `fresh-code-review` | **Always** (strictly 1 brand-new `reviewer` per PR, never reused) | Runs `/review-impl` + `/review-pr` (full file-history drift `git log -p -n 5`, correctness, security, perf, PR `Before \| After \| Proof` table). Blocks ONLY on high-confidence P0/P1 (max 3–4 rounds); logs P2 to `docs/cosmetic.backlog.md`. |
 
-**Recording & Enforcing Readiness:**
+**Recording, Delta Re-Verification & Enforcing Readiness:**
 After each gate finishes on commit `<headSha>`, record it:
 ```bash
 node ~/.software-factory/fleet/state.mjs --fleet <id> set-gate \
   --gate <gate-name> --status pass|fail --sha <headSha> --report <report-path>
 ```
-If ANY gate finds a P0/P1/real-WCAG defect, dispatch a repair builder (`developer`), push fix (which creates a new `headSha`), and re-run affected gates on the new `headSha`.
+- **Batch post-gate fixes (do not open 4–5 separate fix PRs):** When a gate wave turns up multiple P0/P1 findings on an epic branch, batch independent fixes into **one** repair PR (or commit group) instead of paying N× CI runs and N× separate fresh reviews. Cap repair retries at **max 3 rounds per gate**; if a gate still fails after 3 rounds, escalate to the operator (`Needs You`).
+- **Delta re-verification & `carry-gate`:** When a narrow repair commit advances `<prevSha> -> <headSha>`, inspect `git diff --name-only <prevSha>..<headSha>` (and run affected-only model checks such as `pnpm check:tla:changed`). Re-run **only** the gates whose scope was touched plus a delta review on `<prevSha>..<headSha>`. Carry forward unaffected passing gates deterministically with an audit reason:
+  ```bash
+  node ~/.software-factory/fleet/state.mjs --fleet <id> carry-gate \
+    --gate <gate-name> --from <prevSha> --to <headSha> --reason "<why diff does not affect this gate>"
+  ```
 **Before declaring Ready to Merge**, verify deterministically:
 ```bash
 node ~/.software-factory/fleet/state.mjs --fleet <id> check-ready \

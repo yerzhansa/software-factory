@@ -12,7 +12,7 @@
 
 import { buildReviewerName, missingFromSpec, readReport } from "../../fleet/spec-review.mjs";
 import { buildAgentName, slugify } from "../../fleet/next-milestone.mjs";
-import { checkReadyToMerge } from "../../fleet/state.mjs";
+import { carryForwardGate, checkReadyToMerge } from "../../fleet/state.mjs";
 
 const results = [];
 
@@ -199,6 +199,64 @@ check("CheckReadyGateMatrixMatchesSkill", () => {
         }
       }
     }
+  }
+  return null;
+});
+
+// 7. Explicit invariant: carryForwardGate refuses unverified, failed, mismatched-SHA, or unreasoned
+//    carry-forwards, and only advances already-passing gates with an explicit audit trail.
+check("CarryGateRequiresPriorPassAndReason", () => {
+  // Missing gate
+  const s1 = { gates: {} };
+  if (carryForwardGate(s1, { gate: "formal-verification", from: "sha1", to: "sha2", reason: "css only" }).ok) {
+    return "carryForwardGate allowed missing gate";
+  }
+  // Failed or skipped prior gate
+  for (const badStatus of ["fail", "skipped", "running"]) {
+    const s2 = { gates: { "formal-verification": { status: badStatus, sha: "sha1" } } };
+    if (carryForwardGate(s2, { gate: "formal-verification", from: "sha1", to: "sha2", reason: "css only" }).ok) {
+      return `carryForwardGate allowed prior status=${badStatus}`;
+    }
+  }
+  // Mismatched --from SHA
+  const s3 = { gates: { "formal-verification": { status: "pass", sha: "sha1" } } };
+  if (carryForwardGate(s3, { gate: "formal-verification", from: "sha-other", to: "sha2", reason: "css only" }).ok) {
+    return "carryForwardGate allowed mismatched --from SHA";
+  }
+  // Empty reason or empty target SHA
+  if (carryForwardGate(s3, { gate: "formal-verification", from: "sha1", to: "sha2", reason: "   " }).ok) {
+    return "carryForwardGate allowed blank reason";
+  }
+  if (carryForwardGate(s3, { gate: "formal-verification", from: "sha1", to: "", reason: "css only" }).ok) {
+    return "carryForwardGate allowed empty target SHA";
+  }
+  // Valid carry-forward preserves original carriedFrom across chained narrow fixes
+  const s4 = {
+    gates: {
+      "spec-verification": { status: "pass", sha: "sha2" },
+      "regression-check": { status: "pass", sha: "sha2" },
+      "fresh-code-review": { status: "pass", sha: "sha2" },
+      "e2e-video-verification": { status: "pass", sha: "sha2" },
+      "formal-verification": { status: "pass", sha: "sha1", report: "/tmp/formal.md" },
+    },
+  };
+  const r1 = carryForwardGate(s4, {
+    gate: "formal-verification",
+    from: "sha1",
+    to: "sha2",
+    reason: "0 TLA+ models touched",
+  });
+  if (!r1.ok || s4.gates["formal-verification"].sha !== "sha2" || s4.gates["formal-verification"].carriedFrom !== "sha1" || s4.gates["formal-verification"].report !== "/tmp/formal.md") {
+    return `Valid carry-forward failed or lost metadata: ${JSON.stringify({ r1, gate: s4.gates["formal-verification"] })}`;
+  }
+  const ready = checkReadyToMerge(s4, { sha: "sha2", ui: false, e2e: true, models: false, formal: true });
+  if (!ready.ok) {
+    return `checkReadyToMerge rejected carried-forward gate: ${JSON.stringify(ready)}`;
+  }
+  // Second carry-forward retains original proof SHA (sha1)
+  const r2 = carryForwardGate(s4, { gate: "formal-verification", from: "sha2", to: "sha3", reason: "copy tweak" });
+  if (!r2.ok || s4.gates["formal-verification"].carriedFrom !== "sha1") {
+    return `Chained carry-forward lost original carriedFrom=sha1: ${JSON.stringify({ r2, gate: s4.gates["formal-verification"] })}`;
   }
   return null;
 });
