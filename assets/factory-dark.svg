@@ -1,0 +1,193 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 974" width="960" height="974" role="img" aria-labelledby="t d"><title id="t">How Software Factory takes a feature from idea to main</title><desc id="d">You and /grill-me agree on a decision record, split into milestones. /spec-pr writes the spec, with a new /review-spec reviewer each round. You merge the spec and run /fleet. Before any code, a UI change is drawn in Claude Design by /design-gate and reviewed by a fresh agent, and a change with complex state goes through architecture and TLC with an independent audit. Up to six agents build in separate worktrees. Fresh agents then run up to seven checks on the pull request. Serious findings go back to the developers, and check-ready accepts passes only on the latest commit. /fleet merges when CI is green, and the next milestone starts by itself. You release and deploy. /coordinator watches many of these at once.</desc><style>@font-face{font-family:'Overpass';font-weight:400;src:url(data:font/woff2;base64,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) format('woff2')}@font-face{font-family:'Overpass';font-weight:700;src:url(data:font/woff2;base64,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) format('woff2')}@font-face{font-family:'Overpass Mono';font-weight:700;src:url(data:font/woff2;base64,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) format('woff2')}text{font-family:Overpass,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;font-variant-ligatures:none;fill:#9DA9BB}.b{font-size:16px;font-weight:700;fill:#EDF1F7}.n{font-family:'Overpass Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:15.5px;font-weight:700;fill:#EDF1F7}.k{font-family:'Overpass Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13.5px;font-weight:700;fill:#EDF1F7}</style>
+<rect x="14" y="20" width="932" height="934" rx="24" fill="#10151D"/>
+<path d="M594 20H922A24 24 0 0 1 946 44V930A24 24 0 0 1 922 954H38A24 24 0 0 1 14 930V44A24 24 0 0 1 38 20H48" fill="none" stroke="#A4B0C3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="61.5" y="13.5" width="13.0" height="13.0" rx="3" fill="#10151D" stroke="#A4B0C3" stroke-width="4"/>
+<text class="d" x="84" y="24.6" textLength="499">Safety hook, once you turn it on, blocks secret reads and destructive commands</text>
+<path d="M84 161.5H398" fill="none" stroke="#FFA94A" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M84 170.5H398" fill="none" stroke="#6BA4FF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M806 680H850A56 56 0 0 0 906 624V142A56 56 0 0 0 850 86H508A40 40 0 0 0 508 166" fill="none" stroke="#A4B0C3" stroke-width="5" stroke-linecap="butt" stroke-linejoin="round"/>
+<path d="M-8 -8L5.6 0L-8 8Z" fill="#A4B0C3" stroke="#A4B0C3" stroke-width="2" stroke-linejoin="round" transform="translate(906 330) rotate(-90)"/>
+<path d="M-8 -8L5.6 0L-8 8Z" fill="#A4B0C3" stroke="#A4B0C3" stroke-width="2" stroke-linejoin="round" transform="translate(468 130) rotate(90)"/>
+<text class="d" x="850" y="70" text-anchor="end">The next milestone starts by itself, in a fresh session</text>
+<path d="M398 166H748" fill="none" stroke="#6BA4FF" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M748 166H790A56 56 0 0 1 846 222V324A56 56 0 0 1 790 380H788" fill="none" stroke="#FFA94A" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M788 380H404" fill="none" stroke="#6BA4FF" stroke-width="9" stroke-linecap="butt" stroke-linejoin="round"/>
+<path d="M572 166A23 23 0 1 1 572.1 166" fill="none" stroke="#3FCF9B" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="572" cy="120" r="8.5" fill="#3FCF9B" stroke="#10151D" stroke-width="2"/>
+<text class="k" x="608" y="116">/review-spec</text>
+<text class="d" x="608" y="134">a new reviewer each round, up to 4</text>
+<g transform="translate(84 166) scale(1)"><circle r="17" fill="#FFA94A" stroke="#10151D" stroke-width="3"/><circle cy="-4.6" r="4.4" fill="#10151D"/><path d="M-8 9.2C-8 3.8 -4.6 1.6 0 1.6S8 3.8 8 9.2Z" fill="#10151D"/></g>
+<circle cx="238" cy="166" r="10" fill="#10151D" stroke="#6BA4FF" stroke-width="4"/>
+<circle cx="398" cy="166" r="10" fill="#10151D" stroke="#6BA4FF" stroke-width="4"/>
+<circle cx="572" cy="166" r="10" fill="#10151D" stroke="#6BA4FF" stroke-width="4"/>
+<g transform="translate(748 166) scale(1)"><circle r="17" fill="#FFA94A" stroke="#10151D" stroke-width="3"/><circle cy="-4.6" r="4.4" fill="#10151D"/><path d="M-8 9.2C-8 3.8 -4.6 1.6 0 1.6S8 3.8 8 9.2Z" fill="#10151D"/></g>
+<text class="b" x="84" y="205" text-anchor="middle">Your idea</text>
+<text class="n" x="238" y="205" text-anchor="middle">/grill-me</text>
+<text class="d" x="238" y="224" text-anchor="middle">asks you one question</text>
+<text class="d" x="238" y="241" text-anchor="middle">at a time</text>
+<text class="b" x="398" y="205" text-anchor="middle">Decision record</text>
+<text class="d" x="398" y="224" text-anchor="middle">an ADR of your choices,</text>
+<text class="d" x="398" y="241" text-anchor="middle">split into milestones</text>
+<text class="n" x="572" y="205" text-anchor="middle">/spec-pr</text>
+<text class="d" x="572" y="224" text-anchor="middle">writes the spec and</text>
+<text class="d" x="572" y="241" text-anchor="middle">opens a draft PR</text>
+<text class="b" x="748" y="205" text-anchor="middle">You merge the spec</text>
+<text class="d" x="748" y="224" text-anchor="middle">then run /fleet to build</text>
+<path d="M405 377.0C370 377.0 378 345 342 345H198C162 345 170 377.0 135 377.0" fill="none" stroke="#6BA4FF" stroke-width="3" stroke-linecap="butt" stroke-linejoin="round"/>
+<path d="M405 378.2C370 378.2 378 359 342 359H198C162 359 170 378.2 135 378.2" fill="none" stroke="#6BA4FF" stroke-width="3" stroke-linecap="butt" stroke-linejoin="round"/>
+<path d="M405 379.4C370 379.4 378 373 342 373H198C162 373 170 379.4 135 379.4" fill="none" stroke="#6BA4FF" stroke-width="3" stroke-linecap="butt" stroke-linejoin="round"/>
+<path d="M405 380.6C370 380.6 378 387 342 387H198C162 387 170 380.6 135 380.6" fill="none" stroke="#6BA4FF" stroke-width="3" stroke-linecap="butt" stroke-linejoin="round"/>
+<path d="M405 381.8C370 381.8 378 401 342 401H198C162 401 170 381.8 135 381.8" fill="none" stroke="#6BA4FF" stroke-width="3" stroke-linecap="butt" stroke-linejoin="round"/>
+<path d="M405 383.0C370 383.0 378 415 342 415H198C162 415 170 383.0 135 383.0" fill="none" stroke="#6BA4FF" stroke-width="3" stroke-linecap="butt" stroke-linejoin="round"/>
+<circle cx="310" cy="345" r="4.2" fill="#10151D" stroke="#6BA4FF" stroke-width="2.8"/>
+<circle cx="216" cy="345" r="6" fill="#3FCF9B" stroke="#10151D" stroke-width="2"/>
+<circle cx="334" cy="359" r="4.2" fill="#10151D" stroke="#6BA4FF" stroke-width="2.8"/>
+<circle cx="240" cy="359" r="6" fill="#3FCF9B" stroke="#10151D" stroke-width="2"/>
+<circle cx="300" cy="373" r="4.2" fill="#10151D" stroke="#6BA4FF" stroke-width="2.8"/>
+<circle cx="206" cy="373" r="6" fill="#3FCF9B" stroke="#10151D" stroke-width="2"/>
+<circle cx="324" cy="387" r="4.2" fill="#10151D" stroke="#6BA4FF" stroke-width="2.8"/>
+<circle cx="230" cy="387" r="6" fill="#3FCF9B" stroke="#10151D" stroke-width="2"/>
+<circle cx="290" cy="401" r="4.2" fill="#10151D" stroke="#6BA4FF" stroke-width="2.8"/>
+<circle cx="196" cy="401" r="6" fill="#3FCF9B" stroke="#10151D" stroke-width="2"/>
+<circle cx="314" cy="415" r="4.2" fill="#10151D" stroke="#6BA4FF" stroke-width="2.8"/>
+<circle cx="220" cy="415" r="6" fill="#3FCF9B" stroke="#10151D" stroke-width="2"/>
+<path d="M136 380H118A56 56 0 0 0 62 436V624A56 56 0 0 0 118 680H128" fill="none" stroke="#6BA4FF" stroke-width="9" stroke-linecap="butt" stroke-linejoin="round"/>
+<text class="b" x="126" y="290">Developer agents</text>
+<text class="d" x="126" y="309">one worktree and one fresh reviewer each,</text>
+<text class="d" x="126" y="326">up to 6 agents at once</text>
+<path d="M665 332H692C722 332 716 380 746 380" fill="none" stroke="#6BA4FF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="8 9"/>
+<path d="M614 332H506" fill="none" stroke="#6BA4FF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="8 12"/>
+<path d="M467 332H444C414 332 432 380 406 380" fill="none" stroke="#6BA4FF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="8 9"/>
+<circle cx="640" cy="332" r="16" fill="#10151D" stroke="#6BA4FF" stroke-width="4"/>
+<circle cx="486" cy="332" r="10.5" fill="#3FCF9B" stroke="#10151D" stroke-width="2"/>
+<path d="M665 430H692C722 430 716 380 746 380" fill="none" stroke="#6BA4FF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="8 9"/>
+<path d="M614 430H506" fill="none" stroke="#6BA4FF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="8 12"/>
+<path d="M467 430H444C414 430 432 380 406 380" fill="none" stroke="#6BA4FF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="8 9"/>
+<circle cx="640" cy="430" r="16" fill="#10151D" stroke="#6BA4FF" stroke-width="4"/>
+<circle cx="486" cy="430" r="10.5" fill="#3FCF9B" stroke="#10151D" stroke-width="2"/>
+<g transform="translate(640 332) rotate(45)" fill="#6BA4FF"><path d="M-2.7 -8.6a1.2 1.2 0 0 1 1.2 -1.2h3a1.2 1.2 0 0 1 1.2 1.2v1.3h-5.4z"/><path d="M-2.7 -5.9h5.4v9.2l-2.7 5.4l-2.7 -5.4z"/></g>
+<g transform="translate(640 430)" fill="#6BA4FF" stroke="#6BA4FF"><path d="M-5.5 -4.5L5.5 -3.5L0 5.8Z" fill="none" stroke-width="1.8"/><circle cx="-5.5" cy="-4.5" r="2.3"/><circle cx="5.5" cy="-3.5" r="2.3"/><circle cy="5.8" r="2.3"/></g>
+<text class="d" x="563.0" y="360" text-anchor="middle">if the UI changes</text>
+<text class="d" x="563.0" y="411" text-anchor="middle">if state is complex</text>
+<text class="b" x="640" y="270" text-anchor="middle">Draw the design</text>
+<text class="d" x="640" y="289" text-anchor="middle">/design-gate draws each</text>
+<text class="d" x="640" y="306" text-anchor="middle">screen in Claude Design</text>
+<text class="b" x="486" y="270" text-anchor="middle">Fresh design review</text>
+<text class="d" x="486" y="289" text-anchor="middle">before any code,</text>
+<text class="d" x="486" y="306" text-anchor="middle">up to 2 rounds</text>
+<text class="b" x="640" y="469" text-anchor="middle">Architecture + TLC</text>
+<text class="d" x="640" y="488" text-anchor="middle">TLC checks every state</text>
+<text class="d" x="640" y="505" text-anchor="middle">of a TLA+ model</text>
+<text class="b" x="486" y="469" text-anchor="middle">Independent audit</text>
+<text class="d" x="486" y="488" text-anchor="middle">must pass before</text>
+<text class="d" x="486" y="505" text-anchor="middle">any code is written</text>
+<circle cx="788" cy="380" r="10" fill="#10151D" stroke="#6BA4FF" stroke-width="4"/>
+<text class="n" x="802" y="416" text-anchor="middle">/fleet</text>
+<text class="d" x="802" y="435" text-anchor="middle">plans and delegates,</text>
+<text class="d" x="802" y="452" text-anchor="middle">never writes code</text>
+<path d="M128 680H142C174 680 174 596 206 596" fill="none" stroke="#3FCF9B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M566 596C598 596 614 680 646 680H676" fill="none" stroke="#3FCF9B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M128 680H142C174 680 174 624 206 624" fill="none" stroke="#3FCF9B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M566 624C598 624 614 680 646 680H676" fill="none" stroke="#3FCF9B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M128 680H142C174 680 174 652 206 652" fill="none" stroke="#3FCF9B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M566 652C598 652 614 680 646 680H676" fill="none" stroke="#3FCF9B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M128 680H142C174 680 174 680 206 680" fill="none" stroke="#3FCF9B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M566 680C598 680 614 680 646 680H676" fill="none" stroke="#3FCF9B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M128 680H142C174 680 174 708 206 708" fill="none" stroke="#3FCF9B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M566 708C598 708 614 680 646 680H676" fill="none" stroke="#3FCF9B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M128 680H142C174 680 174 736 206 736" fill="none" stroke="#3FCF9B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M566 736C598 736 614 680 646 680H676" fill="none" stroke="#3FCF9B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M128 680H142C174 680 174 764 206 764" fill="none" stroke="#3FCF9B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M566 764C598 764 614 680 646 680H676" fill="none" stroke="#3FCF9B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="206" y="584.5" width="360" height="23" rx="11.5" fill="#15302A" stroke="#3FCF9B" stroke-width="1.75"/>
+<circle cx="222" cy="596" r="5" fill="#3FCF9B"/>
+<text class="k" x="235" y="600.6">spec-verification</text>
+<text class="d" x="551" y="600.6" text-anchor="end">every PR</text>
+<rect x="206" y="612.5" width="360" height="23" rx="11.5" fill="#15302A" stroke="#3FCF9B" stroke-width="1.75"/>
+<circle cx="222" cy="624" r="5" fill="#3FCF9B"/>
+<text class="k" x="235" y="628.6">regression-check</text>
+<text class="d" x="551" y="628.6" text-anchor="end">every PR</text>
+<rect x="206" y="640.5" width="360" height="23" rx="11.5" fill="#15302A" stroke="#3FCF9B" stroke-width="1.75"/>
+<circle cx="222" cy="652" r="5" fill="#3FCF9B"/>
+<text class="k" x="235" y="656.6">fresh-code-review</text>
+<text class="d" x="551" y="656.6" text-anchor="end">every PR</text>
+<rect x="206" y="668.5" width="360" height="23" rx="11.5" fill="#10151D" stroke="#3FCF9B" stroke-width="1.75" stroke-dasharray="5 4"/>
+<circle cx="222" cy="680" r="5" fill="#3FCF9B"/>
+<text class="k" x="235" y="684.6">e2e-video-verification</text>
+<text class="d" x="551" y="684.6" text-anchor="end">if users can see it</text>
+<rect x="206" y="696.5" width="360" height="23" rx="11.5" fill="#10151D" stroke="#3FCF9B" stroke-width="1.75" stroke-dasharray="5 4"/>
+<circle cx="222" cy="708" r="5" fill="#3FCF9B"/>
+<text class="k" x="235" y="712.6">design-diff</text>
+<text class="d" x="551" y="712.6" text-anchor="end">if the UI changes</text>
+<rect x="206" y="724.5" width="360" height="23" rx="11.5" fill="#10151D" stroke="#3FCF9B" stroke-width="1.75" stroke-dasharray="5 4"/>
+<circle cx="222" cy="736" r="5" fill="#3FCF9B"/>
+<text class="k" x="235" y="740.6">local-subsystem-models</text>
+<text class="d" x="551" y="740.6" text-anchor="end">if a model covers it</text>
+<rect x="206" y="752.5" width="360" height="23" rx="11.5" fill="#10151D" stroke="#3FCF9B" stroke-width="1.75" stroke-dasharray="5 4"/>
+<circle cx="222" cy="764" r="5" fill="#3FCF9B"/>
+<text class="k" x="235" y="768.6">formal-verification</text>
+<text class="d" x="551" y="768.6" text-anchor="end">if it is big or stateful</text>
+<text x="206" y="573"><tspan class="b">Up to seven checks</tspan> by fresh agents who never talk to the builders</text>
+<path d="M676 680V557A16 16 0 0 0 660 541H282A16 16 0 0 1 266 525V430" fill="none" stroke="#6BA4FF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M-6 -6L4.2 0L-6 6Z" fill="#6BA4FF" stroke="#6BA4FF" stroke-width="2" stroke-linejoin="round" transform="translate(266 425) rotate(-90)"/>
+<text class="d" x="290" y="532">Serious finding: fix it, then check again</text>
+<path d="M676 680H806" fill="none" stroke="#6BA4FF" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M806 680V758" fill="none" stroke="#FFA94A" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M-9 -9L6.3 0L-9 9Z" fill="#6BA4FF" stroke="#6BA4FF" stroke-width="2" stroke-linejoin="round" transform="translate(662 166) rotate(0)"/>
+<path d="M-9 -9L6.3 0L-9 9Z" fill="#FFA94A" stroke="#FFA94A" stroke-width="2" stroke-linejoin="round" transform="translate(846 272) rotate(90)"/>
+<path d="M-9 -9L6.3 0L-9 9Z" fill="#6BA4FF" stroke="#6BA4FF" stroke-width="2" stroke-linejoin="round" transform="translate(563 380) rotate(180)"/>
+<path d="M-9 -9L6.3 0L-9 9Z" fill="#6BA4FF" stroke="#6BA4FF" stroke-width="2" stroke-linejoin="round" transform="translate(62 534) rotate(90)"/>
+<path d="M-9 -9L6.3 0L-9 9Z" fill="#6BA4FF" stroke="#6BA4FF" stroke-width="2" stroke-linejoin="round" transform="translate(746 680) rotate(0)"/>
+<circle cx="128" cy="680" r="10" fill="#10151D" stroke="#6BA4FF" stroke-width="4"/>
+<rect x="666" y="670" width="20" height="20" rx="3" fill="#10151D" stroke="#A4B0C3" stroke-width="4"/>
+<circle cx="806" cy="680" r="10" fill="#10151D" stroke="#6BA4FF" stroke-width="4"/>
+<g transform="translate(806 750) scale(1)"><circle r="17" fill="#FFA94A" stroke="#10151D" stroke-width="3"/><circle cy="-4.6" r="4.4" fill="#10151D"/><path d="M-8 9.2C-8 3.8 -4.6 1.6 0 1.6S8 3.8 8 9.2Z" fill="#10151D"/></g>
+<text class="b" x="128" y="716" text-anchor="middle">PR</text>
+<text class="d" x="128" y="735" text-anchor="middle">to main</text>
+<text class="n" x="676" y="717" text-anchor="middle">check-ready</text>
+<text class="d" x="676" y="736" text-anchor="middle">every pass must be</text>
+<text class="d" x="676" y="753" text-anchor="middle">on the latest commit</text>
+<text class="n" x="806" y="621" text-anchor="middle">main</text>
+<text class="d" x="806" y="640" text-anchor="middle">/fleet merges</text>
+<text class="d" x="806" y="657" text-anchor="middle">when CI is green</text>
+<text class="b" x="806" y="792" text-anchor="middle">You release</text>
+<text class="d" x="806" y="811" text-anchor="middle">deploys wait for you too</text>
+<path d="M48 834H912" stroke="#2A3342" stroke-width="1.5"/>
+<path d="M398 872H836" fill="none" stroke="#6BA4FF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="1 7"/>
+<circle cx="398" cy="872" r="10" fill="#10151D" stroke="#6BA4FF" stroke-width="4"/>
+<text class="n" x="58" y="864">/coordinator</text>
+<text class="d" x="58" y="884">watches many lines like this one and</text>
+<text class="d" x="58" y="901">brings you only the decisions</text>
+<rect x="478" y="848" width="68" height="48" rx="11" fill="#10151D" stroke="#2A3342" stroke-width="1.5"/>
+<path d="M492 860H520M524 872H498a6 6 0 0 0 0 12H504" fill="none" stroke="#6BA4FF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M520 860H526a6 6 0 0 1 0 12H524" fill="none" stroke="#FFA94A" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M504 884H520" fill="none" stroke="#3FCF9B" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M520 884H532" fill="none" stroke="#6BA4FF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="492" cy="860" r="3.6" fill="#FFA94A"/><circle cx="520" cy="860" r="3.6" fill="#FFA94A"/>
+<text class="d" x="512" y="915" text-anchor="middle">one repo</text>
+<rect x="640" y="848" width="68" height="48" rx="11" fill="#10151D" stroke="#2A3342" stroke-width="1.5"/>
+<path d="M654 860H682M686 872H660a6 6 0 0 0 0 12H666" fill="none" stroke="#6BA4FF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M682 860H688a6 6 0 0 1 0 12H686" fill="none" stroke="#FFA94A" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M666 884H682" fill="none" stroke="#3FCF9B" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M682 884H694" fill="none" stroke="#6BA4FF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="654" cy="860" r="3.6" fill="#FFA94A"/><circle cx="682" cy="860" r="3.6" fill="#FFA94A"/>
+<text class="d" x="674" y="915" text-anchor="middle">another repo</text>
+<rect x="802" y="848" width="68" height="48" rx="11" fill="#10151D" stroke="#2A3342" stroke-width="1.5"/>
+<path d="M816 872H856" fill="none" stroke="#6BA4FF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="816" cy="872" r="4" fill="#10151D" stroke="#6BA4FF" stroke-width="2.4"/>
+<circle cx="836" cy="872" r="4" fill="#10151D" stroke="#6BA4FF" stroke-width="2.4"/>
+<circle cx="856" cy="872" r="4" fill="#10151D" stroke="#6BA4FF" stroke-width="2.4"/>
+<text class="d" x="836" y="915" text-anchor="middle">a local folder, no git</text>
+<rect x="61.5" y="925.5" width="13.0" height="13.0" rx="3" fill="#10151D" stroke="#A4B0C3" stroke-width="4"/>
+<text class="d" x="84" y="936.6">check-factory.sh tests the factory itself: 6 TLA+ models and 1,200+ safety hook cases</text>
+<g transform="translate(68 66) scale(0.588)"><circle r="17" fill="#FFA94A" stroke="#10151D" stroke-width="3"/><circle cy="-4.6" r="4.4" fill="#10151D"/><path d="M-8 9.2C-8 3.8 -4.6 1.6 0 1.6S8 3.8 8 9.2Z" fill="#10151D"/></g>
+<text class="d" x="86" y="70.6">you</text>
+<circle cx="140" cy="66" r="7" fill="#10151D" stroke="#6BA4FF" stroke-width="4"/>
+<text class="d" x="156" y="70.6">agent</text>
+<circle cx="228" cy="66" r="8" fill="#3FCF9B" stroke="#10151D" stroke-width="2"/>
+<text class="d" x="244" y="70.6">fresh agent, no shared history</text>
+<rect x="61.5" y="87.5" width="13.0" height="13.0" rx="3" fill="#10151D" stroke="#A4B0C3" stroke-width="4"/>
+<text class="d" x="86" y="98.6">script, no AI</text>
+<path d="M212 94H236" fill="none" stroke="#6BA4FF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 9"/>
+<text class="d" x="244" y="98.6">only when the change needs it</text>
+</svg>

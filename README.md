@@ -4,6 +4,11 @@ A portable, formally verified **Multi-Fleet Agentic Software Factory** control p
 
 One global control plane that works from **any folder** — **1 thin Layer-1 Coordinator** (`/coordinator`) supervising **N independent fleets** (`~/.fleet/fleets/<id>.json`), covering both **code repositories** (`kind: "code"`) and **local non-git tracks** (`kind: "local"`, `gitAllowed: false`).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/factory-dark.svg">
+  <img src="assets/factory-light.svg" width="960" alt="You and /grill-me agree on a decision record, split into milestones. /spec-pr writes the spec, with a new /review-spec reviewer each round. You merge the spec and run /fleet. Before any code, a UI change is drawn in Claude Design by /design-gate and reviewed by a fresh agent, and a change with complex state goes through architecture and TLC with an independent audit. Up to six agents build in separate worktrees. Fresh agents then run up to seven checks on the pull request. Serious findings go back to the developers, and check-ready accepts passes only on the latest commit. /fleet merges when CI is green, and the next milestone starts by itself. You release and deploy. /coordinator watches many of these at once.">
+</picture>
+
 ---
 
 ## Architecture Overview
