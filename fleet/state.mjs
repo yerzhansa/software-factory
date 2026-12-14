@@ -13,7 +13,7 @@
  *   node fleet/state.mjs [--fleet <id>] set-lane   --id <id> --title "<title>" --status queued|running|verifying|blocked|failed|stale|done [--note "<note>"] [--terminal <hc-id>]
  *   node fleet/state.mjs [--fleet <id>] remove-lane --id <id>
  *   node fleet/state.mjs [--fleet <id>] set-gate   --gate <name> --status pass|fail|skipped --sha <headSha> [--report <path>] [--note "<text>"]
- *   node fleet/state.mjs [--fleet <id>] check-ready --sha <headSha> [--ui] [--formal]
+ *   node fleet/state.mjs [--fleet <id>] check-ready --sha <headSha> [--ui] [--models] [--no-e2e] [--no-formal]
  *   node fleet/state.mjs [--fleet <id>] ask        --id <id> --text "<question>"
  *   node fleet/state.mjs [--fleet <id>] answer     --id <id>
  *   node fleet/state.mjs [--fleet <id>] set-cron   --name "<name>" --schedule "<cron>" --status active|paused
@@ -234,14 +234,18 @@ export function reconcileFleet(statePath = resolveStatePath(), { getLiveTerminal
  * Checks VerificationGateAndMessaging.tla's NoPrematureReady invariant:
  * every required gate must have status === "pass" at the CURRENT headSha.
  */
-export function checkReadyToMerge(state, { sha, ui = false, formal = true } = {}) {
+export function checkReadyToMerge(
+  state,
+  { sha, ui = false, e2e = true, models = false, formal = true } = {},
+) {
   const required = [
     "spec-verification",
-    "e2e-video-verification",
     "regression-check",
     "fresh-code-review",
   ];
+  if (e2e) required.push("e2e-video-verification");
   if (ui) required.push("design-diff");
+  if (models) required.push("local-subsystem-models");
   if (formal) required.push("formal-verification");
 
   const missing = [];
@@ -323,6 +327,10 @@ function runCli() {
       sha: { type: "string" },
       report: { type: "string" },
       ui: { type: "boolean" },
+      e2e: { type: "boolean" },
+      "no-e2e": { type: "boolean" },
+      models: { type: "boolean" },
+      "no-models": { type: "boolean" },
       formal: { type: "boolean" },
       "no-formal": { type: "boolean" },
     },
@@ -364,6 +372,8 @@ function runCli() {
     const res = checkReadyToMerge(state, {
       sha: values.sha || "",
       ui: Boolean(values.ui),
+      e2e: values["no-e2e"] ? false : true,
+      models: values["no-models"] ? false : Boolean(values.models),
       formal: values["no-formal"] ? false : true,
     });
     console.log(JSON.stringify(res, null, 2));

@@ -12,6 +12,7 @@
 
 import { buildReviewerName, missingFromSpec, readReport } from "../../fleet/spec-review.mjs";
 import { buildAgentName, slugify } from "../../fleet/next-milestone.mjs";
+import { checkReadyToMerge } from "../../fleet/state.mjs";
 
 const results = [];
 
@@ -146,6 +147,56 @@ check("SlugifyBoundedAndNonEmpty", () => {
       const s = slugify(inp, maxLen);
       if (!/^[a-z0-9-]+$/.test(s) || s.length === 0 || s.length > maxLen) {
         return `slugify(${JSON.stringify(inp)}, ${maxLen}) => ${JSON.stringify(s)}`;
+      }
+    }
+  }
+  return null;
+});
+
+// 6. Explicit invariant: checkReadyToMerge enforces exact required gates for all 16 combinations of
+//    {ui, e2e, models, formal} and rejects missing, failed, or stale-SHA passes.
+check("CheckReadyGateMatrixMatchesSkill", () => {
+  const bools = [false, true];
+  for (const ui of bools) {
+    for (const e2e of bools) {
+      for (const models of bools) {
+        for (const formal of bools) {
+          const expected = ["spec-verification", "regression-check", "fresh-code-review"];
+          if (e2e) expected.push("e2e-video-verification");
+          if (ui) expected.push("design-diff");
+          if (models) expected.push("local-subsystem-models");
+          if (formal) expected.push("formal-verification");
+
+          const gates = Object.fromEntries(
+            expected.map((g) => [g, { status: "pass", sha: "sha-new" }]),
+          );
+          const passRes = checkReadyToMerge({ gates }, { sha: "sha-new", ui, e2e, models, formal });
+          if (!passRes.ok || JSON.stringify(passRes.required) !== JSON.stringify(expected)) {
+            return `Expected ok=true for ${JSON.stringify({ ui, e2e, models, formal })}, got ${JSON.stringify(passRes)}`;
+          }
+
+          // Dropping any single required gate must fail
+          for (const drop of expected) {
+            const partial = { ...gates };
+            delete partial[drop];
+            const missRes = checkReadyToMerge({ gates: partial }, { sha: "sha-new", ui, e2e, models, formal });
+            if (missRes.ok || !missRes.missing.includes(drop)) {
+              return `Dropping ${drop} wrongly passed for ${JSON.stringify({ ui, e2e, models, formal })}`;
+            }
+
+            const stale = { ...gates, [drop]: { status: "pass", sha: "sha-old" } };
+            const staleRes = checkReadyToMerge({ gates: stale }, { sha: "sha-new", ui, e2e, models, formal });
+            if (staleRes.ok || staleRes.stale.length !== 1) {
+              return `Stale SHA on ${drop} wrongly passed for ${JSON.stringify({ ui, e2e, models, formal })}`;
+            }
+
+            const failed = { ...gates, [drop]: { status: "fail", sha: "sha-new" } };
+            const failRes = checkReadyToMerge({ gates: failed }, { sha: "sha-new", ui, e2e, models, formal });
+            if (failRes.ok || failRes.failed.length !== 1) {
+              return `Failed status on ${drop} wrongly passed for ${JSON.stringify({ ui, e2e, models, formal })}`;
+            }
+          }
+        }
       }
     }
   }
