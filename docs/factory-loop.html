@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Software Factory — Live hc Agent Loop &amp; TLC Architecture</title>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --surface: #171a24;
+      --surface-2: #1f2433;
+      --border: #2c3347;
+      --text: #e8ecf4;
+      --muted: #98a2b8;
+      --accent: #60a5fa;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --purple: #c084fc;
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    }
+    [data-theme="light"] {
+      --bg: #f6f8fb;
+      --surface: #ffffff;
+      --surface-2: #eef2f7;
+      --border: #d7dfec;
+      --text: #161b26;
+      --muted: #58647a;
+      --accent: #2563eb;
+      --green: #059669;
+      --amber: #d97706;
+      --red: #dc2626;
+      --purple: #7c3aed;
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: color-mix(in srgb, var(--bg) 88%, transparent);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .brand p {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .tab-btn, .ctrl-btn {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .tab-btn:hover, .ctrl-btn:hover {
+      border-color: var(--accent);
+    }
+    .tab-btn.active {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+    main {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 24px;
+      display: grid;
+      gap: 24px;
+    }
+    .section {
+      display: none;
+    }
+    .section.active {
+      display: grid;
+      gap: 20px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 22px;
+      box-shadow: var(--shadow);
+    }
+    .card-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .card h2 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+    }
+    .card .subtitle {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 12px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      white-space: nowrap;
+    }
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .diagram-wrap {
+      overflow: auto;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      min-height: 220px;
+    }
+    .diagram-inner {
+      transform-origin: top left;
+      transition: transform 0.15s ease;
+    }
+    .mermaid {
+      display: flex;
+      justify-content: center;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 18px;
+    }
+    .callout {
+      border-left: 4px solid var(--amber);
+      background: var(--surface-2);
+      padding: 12px 16px;
+      border-radius: 8px;
+      font-size: 13.5px;
+    }
+    .callout.red { border-left-color: var(--red); }
+    .callout.green { border-left-color: var(--green); }
+    .callout strong { color: var(--text); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      background: var(--surface-2);
+      padding: 2px 5px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .badge.fresh { background: rgba(52, 211, 153, 0.16); color: var(--green); border: 1px solid rgba(52, 211, 153, 0.35); }
+    .badge.cache { background: rgba(96, 165, 250, 0.16); color: var(--accent); border: 1px solid rgba(96, 165, 250, 0.35); }
+    .badge.human { background: rgba(251, 191, 36, 0.16); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.35); }
+    .badge.block { background: rgba(248, 113, 113, 0.16); color: var(--red); border: 1px solid rgba(248, 113, 113, 0.35); }
+    .zoom-bar {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .zoom-bar button {
+      padding: 4px 9px;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Software Factory — Execution Loop (hc / herdr-core)</h1>
+      <p>Repo: <code>software-factory</code> · Real <code>hc</code> Agents + Peer Messaging · Remote Offload · Auto-Milestones · Fast Modular TLC · Global Guardrails</p>
+    </div>
+    <div class="controls">
+      <button class="tab-btn active" data-tab="full">1. Full Factory v3 Loop</button>
+      <button class="tab-btn" data-tab="tlc">2. Why TLC Kept Re-Running</button>
+      <button class="tab-btn" data-tab="fresh">3. Fresh Chats, Design &amp; Guardrails</button>
+      <button class="ctrl-btn" id="themeBtn">☀ Light</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- TAB 1: FULL FACTORY V2 LOOP -->
+    <section class="section active" id="tab-full">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>End-to-End Factory v3 Loop (1-on-1 Grill → hc Spec Review → hc Fleet Bus → Auto M2)</h2>
+            <p class="subtitle"><code>/grill-me</code> stays a normal 1-on-1 chat (Desktop or Herdr). Everything after Spec PR runs as real watchable, steerable <code>hc</code> agents with two-way <code>hc send</code> &amp; reactive <code>hc wait --children</code>.</p>
+          </div>
+          <div class="zoom-bar">
+            <button class="ctrl-btn" onclick="zoom('d1', -0.15)">−</button>
+            <button class="ctrl-btn" onclick="zoom('d1', 0)">100%</button>
+            <button class="ctrl-btn" onclick="zoom('d1', 0.15)">+</button>
+          </div>
+        </div>
+        <div class="legend" style="margin-bottom: 14px;">
+          <span class="pill"><span class="dot" style="background:#fbbf24"></span>Human Gate</span>
+          <span class="pill"><span class="dot" style="background:#34d399"></span>Fresh Session / Unbiased Reviewer</span>
+          <span class="pill"><span class="dot" style="background:#60a5fa"></span>Same Session (Cache Reuse)</span>
+          <span class="pill"><span class="dot" style="background:#c084fc"></span>Deterministic Script / Auto-Handoff</span>
+          <span class="pill"><span class="dot" style="background:#f87171"></span>Global Hard Guardrail (0 LLM Cost)</span>
+        </div>
+        <div class="diagram-wrap">
+          <div class="diagram-inner" id="d1">
+            <div class="mermaid" data-src-id="src-d1"></div>
+            <script type="text/plain" id="src-d1">
+flowchart TD
+    H0(["Human: Idea or Feature"]):::human --> GRILL["1. /grill-me (Normal 1-on-1 Chat — NOT hc)<br/>Claude Desktop or Herdr · 1 question at a time<br/>Reads workspaces.json + live code + Domain Glossary"]:::cache
+    GRILL --> MSPLIT{"Scope > 5 parts<br/>or > 1 surface?"}:::auto
+    MSPLIT -->|"Yes (Automatic)"| MTABLE["Auto-Split into Milestones<br/>M1, M2, ... in MADR 4.0 ADR<br/>No dual-mode switch if 0 users"]:::auto
+    MSPLIT -->|"No (≤ 5 parts)"| ADR["MADR 4.0 ADR<br/>ui_change + stateful_arch flags"]:::cache
+    MTABLE --> SPECPR
+    ADR --> SPECPR
+
+    SPECPR["2. /spec-pr (Milestone M1 ONLY)<br/>speckit-specify + humanizer + ste-lint.py<br/>coverage check + Draft Spec PR"]:::cache --> SPECREV["3. fleet/spec-review.mjs (hc)<br/>hc run --bg spec-reviewer + reactive hc wait<br/>Fresh reviewer per round · P0/P1 only · max 4"]:::fresh
+    SPECREV -->|"P0/P1 found"| SPECPR
+    SPECREV -->|"PASS + macOS Ping"| HGATE1(["HUMAN GATE 1<br/>Skim behaviors + Mermaid<br/>Merge Spec PR to main"]):::human
+
+    HGATE1 --> FLEET["4. /fleet Orchestrator (Herdr.app pane, $HC_TERMINAL_ID)<br/>hc run --bg · hc wait --children · hc send<br/>governor.mjs --check · fleet-view-tui shows live HC AGENTS"]:::fresh
+
+    FLEET --> DGATE["5a. If ui_change: /design-gate (hc developer + reviewer)<br/>Native CLI Artifact tool -> claude.ai/artifact/...<br/>Fresh Design Review ≤ 2 rounds · Chrome board gallery"]:::fresh
+    FLEET --> ARCH["5b. If stateful_arch: Arch + Fast Modular TLC (hc tester)<br/>Split by subsystem: ≤ 12 vars, ≤ 10M states, ≤ 5 min<br/>Optional --on remote-host offload"]:::fresh
+    ARCH --> TLCAUDIT["Independent TLC Audit (Fresh hc reviewer)<br/>HARD GATE: Must PASS before code starts"]:::fresh
+    TLCAUDIT -->|"Bug or >10m / >50M states"| ARCH
+
+    DGATE --> PLAN["6. Build Plan + Tasks (≤ 1,000 LOC/part)<br/>+ Fresh hc /review-plan"]:::fresh
+    TLCAUDIT -->|"All Fast Models PASS"| PLAN
+
+    PLAN --> WAVE["7. Wave Dispatch over hc (max 2 local heavy runs / --on remote-host)<br/>Isolated worktree + per-lane log folder + hc send bus"]:::auto
+
+    subgraph PART["Per-Part Loop over hc (1 Part = 1 hc developer + 1 Fresh hc reviewer)"]
+        direction LR
+        BUILD["Fresh hc developer<br/>Code + tests + UI parity<br/>Structured PR + gh pr --attach"]:::fresh --> REV["Brand-New hc reviewer<br/>/review-impl + /review-pr<br/>Never reused across PRs"]:::fresh
+        REV -->|"High-conf P0/P1<br/>hc send fix (if under 2 compacts)<br/>else handoff.md -> fresh hc"| BUILD
+        REV -->|"PASS (0 P0/P1)"| MERGE["Merge to epic/ IMMEDIATELY<br/>hc kill + hc rm · P2 -> backlog"]:::auto
+    end
+
+    WAVE --> BUILD
+    MERGE -->|"More parts in M1"| WAVE
+    MERGE -->|"All M1 parts done"| RELCHECK["8. M1 Final Parity (Chrome audit HTML + PR video)<br/>+ i18n + Cross-Repo Deps (backend events, privacy)"]:::fresh
+    RELCHECK --> HGATE2(["HUMAN GATE 2<br/>Approve Umbrella PR -> main<br/>& Release M1"]):::human
+
+    HGATE2 --> NEXT{"Next Milestone<br/>M2 exists?"}:::auto
+    NEXT -->|"Yes (Automatic)"| AUTO["9. fleet/next-milestone.mjs (hc)<br/>hc run --bg --outlive-parent --no-parent orchestrator/spec-author<br/>herdr-app do terminal.keep -> visible tab for M2"]:::auto
+    AUTO -->|"M2 has merged spec"| FLEET
+    AUTO -->|"M2 needs Spec PR"| SPECPR
+    NEXT -->|"No"| DONE(["Done + Clean Worktrees"]):::human
+
+    GUARD["GLOBAL GUARDRAIL (~/.claude/settings.json)<br/>secret-and-safety-guard.mjs (0 LLM cost, every hc worker & repo)<br/>Blocks: rm -rf unsafe/worktrees · DROP TABLE · git reset --hard ·<br/>git add -f docs/ · gh pr merge --admin · unset mock servers · secrets"]:::guard
+    GUARD -.->|"Enforced on every tool call"| FLEET
+
+    classDef human fill:#451a03,stroke:#fbbf24,stroke-width:2px,color:#fef3c7
+    classDef fresh fill:#064e3b,stroke:#34d399,stroke-width:2px,color:#d1fae5
+    classDef cache fill:#172554,stroke:#60a5fa,stroke-width:2px,color:#dbeafe
+    classDef auto fill:#3b0764,stroke:#c084fc,stroke-width:2px,color:#f3e8ff
+    classDef guard fill:#450a0a,stroke:#f87171,stroke-width:2px,color:#fee2e2
+            </script>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: WHY TLC KEPT RE-RUNNING -->
+    <section class="section" id="tab-tlc">
+      <div class="callout red">
+        <strong>Why modular TLC beats one giant model:</strong>
+        <br/>
+        When Architecture is marked <strong>done</strong> right after an author's own run — <strong>before</strong> an independent audit finishes — every late rule change inside a monolithic <strong>30+ variable, billion-state</strong> model forces full multi-hour restarts!
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Failure Mode: Monolithic Model + Premature Build Start</h2>
+            <p class="subtitle">Illustrative timeline showing why independent TLC audit is a hard gate before coding starts.</p>
+          </div>
+          <div class="zoom-bar">
+            <button class="ctrl-btn" onclick="zoom('d2', -0.15)">−</button>
+            <button class="ctrl-btn" onclick="zoom('d2', 0)">100%</button>
+            <button class="ctrl-btn" onclick="zoom('d2', 0.15)">+</button>
+          </div>
+        </div>
+        <div class="diagram-wrap">
+          <div class="diagram-inner" id="d2">
+            <div class="mermaid" data-src-id="src-d2"></div>
+            <script type="text/plain" id="src-d2">
+flowchart LR
+    R1["Run 1<br/>Monolithic AppState.tla<br/>186M states -> 'PASS'<br/>Marked Arch ✅ TOO EARLY"]:::cache --> BUILD_EARLY["Plan + Build Parts<br/>STARTED BEFORE<br/>Independent Audit Finished!"]:::guard
+    R1 --> AUD1["Run 2<br/>Independent TLC Audit<br/>Found 2 REAL Design Bugs:<br/>1. Recheck hang<br/>2. Wrong provider account<br/>+ 3 unproven rules"]:::guard
+    AUD1 -->|"Reopened Arch/TLC!"| R3["Run 3<br/>Fixed R1 -> 1B+ states<br/>Multi-hour model check"]:::cache
+    R3 --> AUD2["Audit Round 2<br/>Found 1 more P1:<br/>Remove deletes 2 items<br/>+ Vanished message hole"]:::guard
+    AUD2 -->|"Cancelled Run 3!"| R4["Run 4<br/>Code Reviewer found<br/>Dismiss partial-card bug<br/>-> RESTARTED FULL RUN AGAIN!"]:::guard
+    R4 --> KILL["Stopped manually<br/>High RAM & CPU burn"]:::human
+
+    classDef cache fill:#172554,stroke:#60a5fa,stroke-width:2px,color:#dbeafe
+    classDef guard fill:#450a0a,stroke:#f87171,stroke-width:2px,color:#fee2e2
+    classDef human fill:#451a03,stroke:#fbbf24,stroke-width:2px,color:#fef3c7
+            </script>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Factory v2 Fix: Modular Fast TLC (Same 100% Scope, ~2 Minutes Instead of 7 Hours)</h2>
+            <p class="subtitle">Splitting 34 variables into 3 independent subsystems eliminates the Cartesian explosion (1.17B states → ~10k–2M states each).</p>
+          </div>
+          <div class="zoom-bar">
+            <button class="ctrl-btn" onclick="zoom('d3', -0.15)">−</button>
+            <button class="ctrl-btn" onclick="zoom('d3', 0)">100%</button>
+            <button class="ctrl-btn" onclick="zoom('d3', 0.15)">+</button>
+          </div>
+        </div>
+        <div class="diagram-wrap">
+          <div class="diagram-inner" id="d3">
+            <div class="mermaid" data-src-id="src-d3"></div>
+            <script type="text/plain" id="src-d3">
+flowchart LR
+    subgraph OLD["OLD: 1 Monolith (AppState.tla)"]
+        M0["34 variables x 53 rules<br/>Queue x Auth x Prompts x Sync<br/>x Writes x Draft x Window<br/>= 1B+ states<br/>Hours per 1-line tweak"]:::guard
+    end
+
+    subgraph NEW["NEW: 3 Fast Models + 1 Tiny Glue Check"]
+        M1["Model 1: Queue + Sender + Prompts<br/>~10 vars · ≤ 2 min"]:::fresh
+        M2["Model 2: External Write + Account + Dedup<br/>~9 vars · under 30s"]:::fresh
+        M3["Model 3: Window Feed Sync<br/>~5 vars · under 10s"]:::fresh
+        M4["Glue Check: Delete History Boundary<br/>~6 vars · under 10s"]:::fresh
+    end
+
+    M1 & M2 & M3 & M4 --> GATE["Both Author + Independent Audit PASS<br/>in ~10 min TOTAL — BEFORE Build Starts.<br/>A single subsystem tweak re-runs only its model (30s)!"]:::auto
+
+    classDef guard fill:#450a0a,stroke:#f87171,stroke-width:2px,color:#fee2e2
+    classDef fresh fill:#064e3b,stroke:#34d399,stroke-width:2px,color:#d1fae5
+    classDef auto fill:#3b0764,stroke:#c084fc,stroke-width:2px,color:#f3e8ff
+            </script>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: FRESH CHATS & GUARDRAILS -->
+    <section class="section" id="tab-fresh">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Where Fresh Chats Win vs. Where Cache Helps</h2>
+          <p class="subtitle" style="margin-bottom: 12px;">Rule of thumb: fresh sessions prevent confirmation bias &amp; compaction rot; reuse cache only inside one small active loop.</p>
+          <table>
+            <thead>
+              <tr><th>Stage</th><th>Session Policy</th><th>Why</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>/grill-me</code> interview</td>
+                <td><span class="badge cache">Same 1-on-1 Chat</span></td>
+                <td>Does <strong>not</strong> use <code>hc</code> fleet. Run in Claude Desktop (if you want inline chat screenshots) or Herdr; small enough to never compact.</td>
+              </tr>
+              <tr>
+                <td>Design &amp; Screenshots (<code>/design-gate</code>)</td>
+                <td><span class="badge fresh">Native CLI Artifact</span></td>
+                <td><code>claude</code> CLI in <code>hc</code> natively runs the built-in <code>Artifact</code> tool (<code>claude.ai/artifact/...</code>) + reads PNGs. Since terminals lack Desktop's <code>SendUserFile</code>, visual proof opens in Chrome (<code>design-parity-audit.html</code>) &amp; embeds on GitHub PRs via <code>gh pr --attach</code>.</td>
+              </tr>
+              <tr>
+                <td><code>/review-spec</code>, <code>/review-plan</code>, <code>/review-impl</code>, <code>/review-pr</code>, Design &amp; TLC Audits</td>
+                <td><span class="badge fresh">Always Fresh (hc)</span></td>
+                <td>Brand-new <code>reviewer</code> / <code>spec-reviewer</code> <code>hc</code> terminal per PR; <strong>never</strong> reused across two PRs.</td>
+              </tr>
+              <tr>
+                <td>Milestones (<code>M1</code> → <code>M2</code>)</td>
+                <td><span class="badge fresh">Always Fresh (hc)</span></td>
+                <td>Auto-launched by <code>fleet/next-milestone.mjs</code> as an independent <code>--outlive-parent</code> <code>hc</code> tab in <code>Herdr.app</code>.</td>
+              </tr>
+              <tr>
+                <td>Distinct Build Parts (<code>A</code>, <code>B</code>, <code>F</code>…)</td>
+                <td><span class="badge fresh">Always Fresh (hc)</span></td>
+                <td>1 part (≤1,000 LOC) = 1 ephemeral <code>developer</code> <code>hc</code> terminal (steerable via <code>hc send</code>); never reuse across parts.</td>
+              </tr>
+              <tr>
+                <td>Review-fix rounds 1–3 on the <strong>same</strong> PR</td>
+                <td><span class="badge cache">Same hc Builder</span></td>
+                <td>Diff &amp; tests stay hot in cache via <code>hc send</code> — <strong>until 2 compactions</strong>, then write <code>handoff.md</code> → fresh <code>hc</code> worker.</td>
+              </tr>
+              <tr>
+                <td><code>/fleet</code> Orchestrator inside 1 milestone</td>
+                <td><span class="badge cache">Same Herdr Pane</span></td>
+                <td>Runs in <code>Herdr.app</code> (<code>$HC_TERMINAL_ID</code>) so children appear in <code>sub_agents</code>, report via <code>hc send</code>, and wake <code>hc wait --children</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <h2>Active Deterministic Guardrails (Zero Inference Cost)</h2>
+          <p class="subtitle" style="margin-bottom: 12px;">Wired globally in <code>~/.claude/settings.json</code> — runs in every repo, even under <code>--dangerously-skip-permissions</code>.</p>
+          <table>
+            <thead>
+              <tr><th>Guardrail</th><th>What It Enforces</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>GitHub CI Protection</strong><br/><code>secret-and-safety-guard.mjs</code></td>
+                <td>Blocks <code>gh pr merge --admin</code>, branch-protection/ruleset API edits, and <code>gh repo delete/archive</code> for agents — keeping manual terminal control intact.</td>
+              </tr>
+              <tr>
+                <td><strong>Filesystem &amp; Git Safety</strong><br/><em>(dcg + cc-safety-net patterns)</em></td>
+                <td>Blocks unsafe <code>rm -rf</code> (<code>/</code>, <code>~</code>, <code>.worktrees/</code>, <code>.git</code>, repo roots), <code>find -delete</code>, <code>xargs rm -rf</code>, <code>curl | bash</code>, <code>git reset --hard</code>, <code>checkout --</code>, <code>clean -f</code>, <code>push --force</code>, <code>branch -D</code>, <code>git add -f docs/</code>. Allows <code>/tmp</code>, <code>node_modules</code>, <code>dist</code>, and grep/commit text.</td>
+              </tr>
+              <tr>
+                <td><strong>Database &amp; Cloud Safety</strong></td>
+                <td>Blocks <code>DROP TABLE/DATABASE</code>, <code>TRUNCATE</code>, unfiltered <code>DELETE FROM</code>, <code>prisma/drizzle/supabase</code> resets, <code>wrangler delete</code>, <code>docker system prune -a</code>, <code>terraform destroy</code>.</td>
+              </tr>
+              <tr>
+                <td><strong>Mock Network &amp; Secrets</strong></td>
+                <td>Blocks unsetting mock/fake feedback/usage/API server URLs in tests, blocks reading/writing <code>.env</code>/<code>.ssh</code>/<code>.aws</code>, scans prompts for API keys, and logs every block to <code>~/.claude/fleet-guard-audit.jsonl</code>.</td>
+              </tr>
+              <tr>
+                <td><strong>Resource &amp; Review Gates</strong></td>
+                <td><code>governor.mjs --check</code> before heavy waves (max 2 concurrent heavy test/TLC runs), per-lane log folders, strict <code>P0/P1</code>-only merge on <code>PASS</code>, live Herdr PR panel via <code>fleet/state.mjs</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const scales = { d1: 1, d2: 1, d3: 1 };
+    function zoom(id, delta) {
+      scales[id] = delta === 0 ? 1 : Math.max(0.5, Math.min(2.2, +(scales[id] + delta).toFixed(2)));
+      const el = document.getElementById(id);
+      if (el) el.style.transform = `scale(${scales[id]})`;
+    }
+
+    async function renderSection(selector) {
+      const nodes = Array.from(document.querySelectorAll(selector));
+      for (const el of nodes) {
+        if (el.dataset.renderedTheme === document.documentElement.dataset.theme && el.querySelector("svg")) {
+          continue;
+        }
+        const srcEl = document.getElementById(el.dataset.srcId);
+        if (!srcEl) continue;
+        const code = srcEl.textContent.trim();
+        const id = "m-" + el.dataset.srcId + "-" + Date.now() + "-" + Math.floor(Math.random() * 1000);
+        try {
+          const { svg } = await mermaid.render(id, code);
+          el.innerHTML = svg;
+          el.dataset.renderedTheme = document.documentElement.dataset.theme;
+        } catch (err) {
+          el.innerHTML = `<pre style="color:#f87171;white-space:pre-wrap">Mermaid render error: ${String(err)}</pre>`;
+        }
+      }
+    }
+
+    function initMermaid(theme) {
+      mermaid.initialize({
+        startOnLoad: false,
+        theme: theme === "light" ? "default" : "dark",
+        securityLevel: "loose",
+        flowchart: { curve: "basis", padding: 14, htmlLabels: true },
+      });
+      renderSection(".section.active .mermaid");
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".section").forEach((s) => s.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+        renderSection("#tab-" + btn.dataset.tab + " .mermaid");
+      });
+    });
+
+    const themeBtn = document.getElementById("themeBtn");
+    themeBtn.addEventListener("click", () => {
+      const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+      document.documentElement.dataset.theme = next;
+      themeBtn.textContent = next === "light" ? "☾ Dark" : "☀ Light";
+      initMermaid(next);
+    });
+
+    document.documentElement.dataset.theme = "dark";
+    window.addEventListener("DOMContentLoaded", () => initMermaid("dark"));
+  </script>
+</body>
+</html>

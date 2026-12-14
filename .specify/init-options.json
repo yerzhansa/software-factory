@@ -1,0 +1,6 @@
+{
+  "ai": "claude",
+  "ai_skills": true,
+  "script": "sh",
+  "spec_kit_version": "1.5.0"
+}

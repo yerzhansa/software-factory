@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+/**
+ * Generated-input property checks directly against real pure JS functions in:
+ *   - fleet/spec-review.mjs (readReport, missingFromSpec, buildReviewerName)
+ *   - fleet/next-milestone.mjs (buildAgentName, slugify)
+ *
+ * JavaScript RegExp/string parsers have no sound static verifier, so we test
+ * the real functions exhaustively over a bounded input grammar instead of hand-modeling them.
+ *
+ * Real JS parser property checks for fleet/spec-review.mjs and fleet/next-milestone.mjs.
+ */
+
+import { buildReviewerName, missingFromSpec, readReport } from "../../fleet/spec-review.mjs";
+import { buildAgentName, slugify } from "../../fleet/next-milestone.mjs";
+
+const results = [];
+
+function check(name, fn) {
+  const counterexample = fn();
+  results.push({ name, passed: counterexample === null, counterexample });
+}
+
+// 1. Implicit invariant: buildReviewerName & buildAgentName always produce valid hc --name (1-32 of [a-z0-9_-])
+check("HcNameFormatValid", () => {
+  const HC_NAME_RE = /^[a-z0-9_-]{1,32}$/;
+  const modes = ["fleet", "spec-pr"];
+  const milestones = [
+    "",
+    "   ",
+    "---",
+    "M1",
+    "M2: Calendar Custom Workouts & Very Long Title With 日本語 and Symbols!!!",
+    "a".repeat(80),
+    "UPPER_CASE/slash.dot",
+  ];
+  const suffixes = ["a1b2", "0000", "zzzz"];
+  for (const mode of modes) {
+    for (const ms of milestones) {
+      for (const suffix of suffixes) {
+        const name = buildAgentName(mode, ms, suffix);
+        if (!HC_NAME_RE.test(name)) {
+          return `buildAgentName(${JSON.stringify(mode)}, ${JSON.stringify(ms)}, ${JSON.stringify(suffix)}) => ${JSON.stringify(name)} violates ^[a-z0-9_-]{1,32}$`;
+        }
+      }
+    }
+  }
+  const prNums = ["1", "1508", "999999999999999999999999999999", "pr-123"];
+  const rounds = [1, 2, 3, 4];
+  for (const pr of prNums) {
+    for (const r of rounds) {
+      const name = buildReviewerName(pr, r);
+      if (!HC_NAME_RE.test(name)) {
+        return `buildReviewerName(${JSON.stringify(pr)}, ${r}) => ${JSON.stringify(name)} violates ^[a-z0-9_-]{1,32}$`;
+      }
+    }
+  }
+  return null;
+});
+
+// 2. Explicit invariant: clean reports (PASS or CONCERNS with only P2/P3 or Medium/Low P1) pass
+check("CleanReviewReportPasses", () => {
+  const verdicts = ["PASS", "CONCERNS"];
+  const rows = [
+    "| F-01 | P2 | High (95) | spec.md:10 | minor wording | tighten |",
+    "| F-02 | P3 | High | spec.md:20 | style nit | optional |",
+    "| F-03 | P1 | Medium (75) | spec.md:30 | uncertain edge | verify |",
+    "| F-04 | P0 | Low (40) | spec.md:40 | speculative | ignore |",
+  ];
+  for (const v of verdicts) {
+    for (const row of rows) {
+      const md = `- **Verdict:** \`${v}\`\n\n| ID | Severity | Confidence | Ref | Finding | Fix |\n|---|---|---|---|---|---|\n${row}\n`;
+      const parsed = readReport(md);
+      const passed = parsed.verdict !== "BLOCK" && parsed.serious.length === 0;
+      if (!passed || parsed.verdict !== v) {
+        return `Clean report wrongly failed: verdict=${v}, row=${row} => ${JSON.stringify(parsed)}`;
+      }
+    }
+  }
+  return null;
+});
+
+// 3a. Implicit invariant: review-kit severity labels like "P0 (Blocker)" or "P1 (Critical)" in a standard
+//     leading-pipe table must NEVER pass when Confidence is High
+check("NoFalsePassOnLabeledP0P1Severity", () => {
+  const verdicts = ["PASS", "CONCERNS", "BLOCK"];
+  const severities = ["P0", "P1", "**P0**", "P0 (Blocker)", "P1 (Critical)"];
+  const confidences = ["High", "High (95)", "**High (90)**"];
+  for (const v of verdicts) {
+    for (const sev of severities) {
+      for (const conf of confidences) {
+        const row = `| F-01 | ${sev} | ${conf} | spec.md:12 | real bug | fix it |`;
+        const md = `- **Verdict:** \`${v}\`\n\n${row}\n`;
+        const parsed = readReport(md);
+        const passed = parsed.verdict !== "BLOCK" && parsed.serious.length === 0;
+        if (passed) {
+          return `False PASS: verdict=${v}, row=${JSON.stringify(row)} => ${JSON.stringify(parsed)}`;
+        }
+      }
+    }
+  }
+  return null;
+});
+
+// 3b. Implicit invariant: valid GFM table rows without outer leading pipe containing P0/P1 + High must NEVER pass
+check("NoFalsePassOnPipeLessGfmTable", () => {
+  const verdicts = ["PASS", "CONCERNS", "BLOCK"];
+  const severities = ["P0", "P1"];
+  const confidences = ["High", "High (95)"];
+  for (const v of verdicts) {
+    for (const sev of severities) {
+      for (const conf of confidences) {
+        const row = `F-01 | ${sev} | ${conf} | spec.md:12 | real bug | fix it`;
+        const md = `- **Verdict:** \`${v}\`\n\n${row}\n`;
+        const parsed = readReport(md);
+        const passed = parsed.verdict !== "BLOCK" && parsed.serious.length === 0;
+        if (passed) {
+          return `False PASS: verdict=${v}, row=${JSON.stringify(row)} => ${JSON.stringify(parsed)}`;
+        }
+      }
+    }
+  }
+  return null;
+});
+
+// 4. Implicit invariant: shorthand ranges (B1 to B3, B1 through B3, B1–B3, B1-B3) cannot count as
+//    individual coverage for B1, B2, or B3 in missingFromSpec()
+check("RangeNotationNeverCountsAsCoverage", () => {
+  const adr = "- **B1:** first\n- **B2:** second\n- **B3:** third\n";
+  const rangeForms = ["B1 to B3", "B1 through B3", "B1–B3", "B1-B3"];
+  for (const range of rangeForms) {
+    const spec = `Implements ${range}.`;
+    const cov = missingFromSpec(adr, spec);
+    if (cov.missing.length !== 3) {
+      return `Range ${JSON.stringify(range)} masked missing items: expected missing=[B1,B2,B3], got ${JSON.stringify(cov.missing)}`;
+    }
+  }
+  return null;
+});
+
+// 5. Explicit invariant: slugify always produces lowercase [a-z0-9-] within maxLen and never empty
+check("SlugifyBoundedAndNonEmpty", () => {
+  const inputs = ["", "   ", "!!!", "M2: Calendar / Custom", "x".repeat(100), "Ümlaut & Emoji 🚀"];
+  const maxLens = [4, 12, 20, 24];
+  for (const inp of inputs) {
+    for (const maxLen of maxLens) {
+      const s = slugify(inp, maxLen);
+      if (!/^[a-z0-9-]+$/.test(s) || s.length === 0 || s.length > maxLen) {
+        return `slugify(${JSON.stringify(inp)}, ${maxLen}) => ${JSON.stringify(s)}`;
+      }
+    }
+  }
+  return null;
+});
+
+if (process.argv.includes("--json")) {
+  console.log(JSON.stringify(results, null, 2));
+} else {
+  for (const r of results) {
+    const tag = r.passed ? "PROVED (in grammar)" : "VIOLATED";
+    console.log(`  [${tag}] ${r.name}${r.counterexample ? `\n      Counterexample: ${r.counterexample}` : ""}`);
+  }
+}
+
+process.exit(results.every((r) => r.passed) ? 0 : 1);

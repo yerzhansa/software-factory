@@ -1,0 +1,44 @@
+{
+  "$comment": "Optional alias registry. Copy to ~/.fleet/workspaces.json (or fleet/workspaces.json, gitignored). Zero-registration auto-discovery works without this file.",
+  "workspaces": {
+    "my-web-app": {
+      "kind": "code",
+      "path": "/Users/dev/projects/my-web-app",
+      "githubRepo": "acme/my-web-app",
+      "worktreeDir": "/Users/dev/projects/my-web-app/.worktrees",
+      "gitAllowed": true,
+      "docsGitignored": false,
+      "readOnStart": [
+        "CLAUDE.md",
+        "AGENTS.md"
+      ],
+      "designSystem": {
+        "tokens": "src/styles/tokens.css",
+        "fontSizesPx": [12, 14, 16, 20, 24],
+        "radiiPx": [4, 8, 12, 9999]
+      },
+      "defaultSpecDir": "/Users/dev/projects/my-web-app/specs"
+    },
+    "my-api": {
+      "kind": "code",
+      "path": "/Users/dev/projects/my-api",
+      "githubRepo": "acme/my-api",
+      "worktreeDir": "/Users/dev/projects/my-api/.worktrees",
+      "gitAllowed": true,
+      "docsGitignored": false,
+      "readOnStart": [
+        "CLAUDE.md"
+      ],
+      "defaultSpecDir": "/Users/dev/projects/my-api/specs"
+    },
+    "local-research": {
+      "kind": "local",
+      "path": "/Users/dev/notes/research",
+      "gitAllowed": false,
+      "readOnStart": [
+        "/Users/dev/notes/research/STATE.md"
+      ],
+      "stateFile": "/Users/dev/notes/research/STATE.md"
+    }
+  }
+}

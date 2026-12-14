@@ -1,0 +1,14 @@
+{
+  "targetWorkspace": "my-web-app",
+  "targetRepo": "acme/my-web-app",
+  "milestone": "M1: Feature name",
+  "orchestrator": {
+    "pane": "main",
+    "status": "idle",
+    "model": "Opus 5.5 high"
+  },
+  "lanes": [],
+  "questions": [],
+  "answeredCount": 0,
+  "crons": []
+}
