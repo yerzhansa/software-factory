@@ -96,7 +96,7 @@ If ANY gate finds a P0/P1/real-WCAG defect, dispatch a repair builder (`develope
 **Before declaring Ready to Merge**, verify deterministically:
 ```bash
 node ~/.software-factory/fleet/state.mjs --fleet <id> check-ready \
-  --sha <headSha> [--ui] [--no-formal]
+  --sha <headSha> [--ui] [--models] [--no-e2e] [--no-formal]
 ```
 Only when `check-ready` exits `0` (and CI is green) may you merge (or present the final summary to the human on human-gated releases).
 
