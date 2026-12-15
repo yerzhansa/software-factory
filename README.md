@@ -39,33 +39,34 @@ One global control plane that works from **any folder** — **1 thin Layer-1 Coo
 ### 3. Deterministic Safety Hooks & Formal Verification (`verification/`)
 - **Secret & Destructive-Action Guard** (`.claude/hooks/secret-and-safety-guard.mjs`): `PreToolUse` + `UserPromptSubmit` hook blocking `.env*`/`.ssh`/`.aws` reads, literal secrets across all edit tools/prompts, recursive shell-wrapper destructive `rm`/git/DB/cloud commands, `gh pr merge --admin`, and mock-server env unsets.
 - **Formally Verified Control Plane (`bash fleet/check-factory.sh`):**
-  - **6 TLA+ / TLC models** (`StateStore`, `MultiFleetStore`, `SlotLock`, `VerificationGateAndMessaging`, `MilestoneHandoff`, `SpecReviewLifecycle`) + 6 real JS parser property checks.
+  - **6 TLA+ / TLC models** (`StateStore`, `MultiFleetStore`, `SlotLock`, `VerificationGateAndMessaging`, `MilestoneHandoff`, `SpecReviewLifecycle`) + **8 real JS parser & gate property checks** (`check-parsers.mjs`).
   - **1,200+ combinatorial safety-guard bypass & non-interference tests** (`verification/safety-guard/verify-guard.mjs`) + built-in selftests.
+- **Ready-to-Use Herdr Agent Templates (`herdr-templates/`):** 8 role templates (`coordinator`, `orchestrator`, `spec-author`, `spec-reviewer`, `developer`, `reviewer`, `tester`, `researcher`) linked by `./install.sh` into `~/.config/herdr-core/templates/`.
 
 ---
 
 ## Quick Start
 
-### 1. Install
-Clone anywhere and run the installer to link `~/.software-factory` and expose all skills globally to Claude Code (`~/.claude/skills`) and agent runtimes (`~/.agents/skills`):
+> For prerequisites, `~/.claude/settings.json` permissions, private `~/.fleet/repos/<id>.json` examples, optional companion skills, and troubleshooting, read **[SETUP.md](SETUP.md)**.
+
+### 1. Prerequisites
+- **Required:** [Claude Code](https://docs.anthropic.com/en/docs/claude-code), Node.js 22+, `git`, [GitHub CLI (`gh`)](https://cli.github.com/), and [Herdr (`hc`)](https://github.com/herdr-dev/herdr).
+- **Optional:** Python 3 + Pillow (`~/.fleet/venv`) for boxed `design-diff` boards, Playwright for headless visual diffing, Java 21+ + `tla2tools.jar` for local TLA+ proofs.
+
+### 2. Install & Verify Wiring
+Clone anywhere and run the installer. It links `~/.software-factory`, exposes all 24 skills to `~/.claude/skills` and `~/.agents/skills`, links the 8 Herdr templates into `~/.config/herdr-core/templates/`, creates `~/.fleet/`, and links the Herdr TUI plugin when `herdr` is installed:
 
 ```bash
 git clone https://github.com/yerzhansa/software-factory.git
 cd software-factory
 ./install.sh
+./install.sh --check
 ```
 
-*(Optional)* Copy `fleet/workspaces.example.json` to `~/.fleet/workspaces.json` (or add per-repo files in `~/.fleet/repos/<id>.json`) if you want named aliases or custom design-system constraints. Zero-registration auto-discovery works from any folder without it.
+Private per-machine configs live under `~/.fleet/` (`~/.fleet/repos/<id>.json`, `~/.fleet/workspaces.json`, `~/.fleet/fleets/<id>.json`) and never enter this repository. Zero-registration auto-discovery works from any folder without them; see [SETUP.md](SETUP.md#4-keep-personal-and-repo-configs-in-fleet) for examples.
 
-*(Optional for boxed `board.png` in `/design-diff`)* Install Pillow in a dedicated venv:
-
-```bash
-python3 -m venv ~/.fleet/venv
-~/.fleet/venv/bin/pip install pillow
-```
-
-### 2. Wire the Global Safety Hook (Recommended)
-Add the deterministic `PreToolUse` and `UserPromptSubmit` hooks printed by `./install.sh` to `~/.claude/settings.json`:
+### 3. Wire the Global Safety Hook (Recommended)
+Add the deterministic `PreToolUse` and `UserPromptSubmit` hooks (plus `Read(~/.software-factory/**)` permissions) to `~/.claude/settings.json` — full copy-paste snippet in [SETUP.md](SETUP.md#3-wire-claudesettingsjson):
 
 ```json
 {
@@ -95,7 +96,7 @@ Add the deterministic `PreToolUse` and `UserPromptSubmit` hooks printed by `./in
 }
 ```
 
-### 3. Run the Workflow
+### 4. Run the Workflow
 1. **Grill → ADR:** In any project folder, run `/grill-me <feature idea>` and answer one question at a time until it saves an ADR and kicks off `/spec-pr`.
 2. **Skim & Merge Spec PR:** Review top-level behaviors and the Mermaid diagram on the draft Spec PR, then merge.
 3. **Orchestrate & Verify:** Run `/fleet Implement specs/001-<slug>/spec.md` (or run `/coordinator` in a dedicated Herdr pane to supervise multiple fleets at once).
@@ -110,8 +111,8 @@ Add the deterministic `PreToolUse` and `UserPromptSubmit` hooks printed by `./in
      herdr plugin pane open --plugin software-factory.fleet-view --entrypoint pane --placement split --direction right --cwd ~/.software-factory --no-focus
      ```
 
-### 4. Self-Verify Locally
-Verify all 6 TLA+ models (requires Java + `tla2tools.jar` via `mise` or `TLA2TOOLS`/`JAVA` env vars), 1,200+ safety-guard cases, slot-lock, and selftests:
+### 5. Self-Verify Locally
+Verify all 6 TLA+ models (requires Java + `tla2tools.jar` via `mise` or `TLA2TOOLS`/`JAVA` env vars), 8 JS property checks, 1,200+ safety-guard cases, slot-lock, and selftests:
 
 ```bash
 bash fleet/check-factory.sh
