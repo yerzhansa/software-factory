@@ -13,6 +13,7 @@
 import { buildReviewerName, missingFromSpec, readReport } from "../../fleet/spec-review.mjs";
 import { buildAgentName, slugify } from "../../fleet/next-milestone.mjs";
 import { carryForwardGate, checkReadyToMerge } from "../../fleet/state.mjs";
+import { clampPlaywrightWorkers } from "../../fleet/slot-lock.mjs";
 
 const results = [];
 
@@ -257,6 +258,45 @@ check("CarryGateRequiresPriorPassAndReason", () => {
   const r2 = carryForwardGate(s4, { gate: "formal-verification", from: "sha2", to: "sha3", reason: "copy tweak" });
   if (!r2.ok || s4.gates["formal-verification"].carriedFrom !== "sha1") {
     return `Chained carry-forward lost original carriedFrom=sha1: ${JSON.stringify({ r2, gate: s4.gates["formal-verification"] })}`;
+  }
+  return null;
+});
+
+// 9. Concurrent heavy-slot safety: clampPlaywrightWorkers caps Playwright E2E workers to <=2 when activeSlots > 1
+check("ClampPlaywrightWorkersUnderConcurrency", () => {
+  const mustClamp = [
+    { cmd: ["pnpm", "exec", "playwright", "test", "--config=playwright.e2e.config.ts", "--workers=3"], idx: 5, want: "--workers=2" },
+    { cmd: ["pnpm", "exec", "playwright", "test", "--workers", "4"], idx: 5, want: "2" },
+    { cmd: ["npx", "playwright", "test", "-j4"], idx: 3, want: "-j2" },
+    { cmd: ["npx", "playwright", "test", "-j", "5"], idx: 4, want: "2" },
+    { cmd: ["npx", "playwright", "test", "-j=6"], idx: 3, want: "-j=2" },
+    { cmd: ["pnpm", "exec", "playwright", "test", "--workers=50%"], idx: 4, want: "--workers=2" },
+    { cmd: ["pnpm", "test:e2e", "--", "--workers=3"], idx: 3, want: "--workers=2" },
+  ];
+  for (const tc of mustClamp) {
+    const res = clampPlaywrightWorkers(tc.cmd, { activeSlots: 2, maxWorkers: 2, cpuCount: 18 });
+    if (!res.clamped || res.cmd[tc.idx] !== tc.want) {
+      return `Failed to clamp ${JSON.stringify(tc.cmd)} => ${JSON.stringify(res)}`;
+    }
+    const solo = clampPlaywrightWorkers(tc.cmd, { activeSlots: 1, maxWorkers: 2, cpuCount: 18 });
+    if (solo.clamped || JSON.stringify(solo.cmd) !== JSON.stringify(tc.cmd)) {
+      return `Wrongly clamped solo run ${JSON.stringify(tc.cmd)} => ${JSON.stringify(solo)}`;
+    }
+  }
+  const mustLeaveAlone = [
+    ["pnpm", "exec", "playwright", "test", "--workers=1"],
+    ["pnpm", "exec", "playwright", "test", "--workers=2"],
+    ["pnpm", "exec", "playwright", "test", "--config=playwright.e2e.config.ts"],
+    ["pnpm", "exec", "playwright", "install", "--workers=4"],
+    ["pnpm", "exec", "playwright", "test", "--list", "--workers=4"],
+    ["cargo", "test", "-j", "8"],
+    ["pnpm", "test:e2e", "-j", "4"],
+  ];
+  for (const cmd of mustLeaveAlone) {
+    const res = clampPlaywrightWorkers(cmd, { activeSlots: 2, maxWorkers: 2, cpuCount: 18 });
+    if (res.clamped || JSON.stringify(res.cmd) !== JSON.stringify(cmd)) {
+      return `Wrongly modified ${JSON.stringify(cmd)} => ${JSON.stringify(res)}`;
+    }
   }
   return null;
 });

@@ -60,6 +60,7 @@ From now until the user says otherwise, you are the **fleet orchestrator** runni
   ```bash
   node ~/.software-factory/fleet/slot-lock.mjs run --label <lane> -- <command...>
   ```
+- **Concurrent Electron/Playwright E2E cap:** When another heavy slot is active, `slot-lock.mjs` automatically clamps Playwright E2E `--workers` / `-j` to `2` (override via `FLEET_PLAYWRIGHT_CONCURRENT_MAX_WORKERS`) and exports `FLEET_ACTIVE_HEAVY_SLOTS` so concurrent Electron/Chromium suites do not thrash RAM or `WindowServer`. Prefer `--workers=2` when sharing the machine.
 
 ## 4. Feature Delivery Pipeline (`kind: "code"`)
 

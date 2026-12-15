@@ -73,6 +73,96 @@ function writeTableUnlocked(table, tablePath) {
   fs.renameSync(tmp, tablePath);
 }
 
+/**
+ * Clamps Playwright / E2E worker flags when another heavy slot is already active
+ * so concurrent Electron/Chromium suites do not thrash RAM and CPU.
+ */
+function resolveWorkerCount(raw, cpuCount) {
+  const s = String(raw || "").trim();
+  if (/^\d+$/.test(s)) return Number(s);
+  const pct = s.match(/^(\d+(?:\.\d+)?)%$/);
+  if (pct) return Math.max(1, Math.floor((cpuCount * Number(pct[1])) / 100));
+  return null;
+}
+
+function detectPlaywrightMode(cmd) {
+  let pwIdx = -1;
+  for (let i = 0; i < cmd.length; i++) {
+    const a = String(cmd[i] || "");
+    if (/(?:^|[\\/])playwright(?:\.cmd)?$/i.test(a) || /playwright[\\/]cli\.js$/i.test(a)) {
+      pwIdx = i;
+      break;
+    }
+  }
+  if (pwIdx >= 0) {
+    const rest = cmd.slice(pwIdx + 1);
+    const hasTest = rest.some((a) => a === "test");
+    const isMeta = rest.some((a) => a === "--help" || a === "-h" || a === "--list");
+    return hasTest && !isMeta ? "playwright" : null;
+  }
+  if (cmd.some((a) => /(?:^|:)e2e(?:$|:)/i.test(String(a || "")))) {
+    return "e2e-script";
+  }
+  return null;
+}
+
+export function clampPlaywrightWorkers(
+  cmd,
+  {
+    activeSlots = 1,
+    maxWorkers = Number(process.env.FLEET_PLAYWRIGHT_CONCURRENT_MAX_WORKERS || 2),
+    cpuCount = os.cpus().length || 1,
+  } = {},
+) {
+  const out = Array.isArray(cmd) ? [...cmd] : [];
+  if (activeSlots <= 1 || !Number.isInteger(maxWorkers) || maxWorkers < 1) {
+    return { cmd: out, clamped: false, from: null, to: null };
+  }
+  const mode = detectPlaywrightMode(out);
+  if (!mode) return { cmd: out, clamped: false, from: null, to: null };
+
+  let clamped = false;
+  let from = null;
+  for (let i = 0; i < out.length; i++) {
+    const arg = String(out[i] ?? "");
+    const eqMatch = mode === "playwright"
+      ? arg.match(/^(--workers|-j)=(.+)$/)
+      : arg.match(/^(--workers)=(.+)$/);
+    if (eqMatch) {
+      const count = resolveWorkerCount(eqMatch[2], cpuCount);
+      if (count !== null && count > maxWorkers) {
+        out[i] = `${eqMatch[1]}=${maxWorkers}`;
+        clamped = true;
+        from = eqMatch[2];
+      }
+      continue;
+    }
+    if ((arg === "--workers" || (mode === "playwright" && arg === "-j")) && i + 1 < out.length) {
+      const val = String(out[i + 1] ?? "");
+      const count = resolveWorkerCount(val, cpuCount);
+      if (count !== null && count > maxWorkers) {
+        out[i + 1] = String(maxWorkers);
+        clamped = true;
+        from = val;
+      }
+      i++;
+      continue;
+    }
+    if (mode === "playwright") {
+      const shortMatch = arg.match(/^-j(\d+(?:\.\d+)?%?)$/);
+      if (shortMatch) {
+        const count = resolveWorkerCount(shortMatch[1], cpuCount);
+        if (count !== null && count > maxWorkers) {
+          out[i] = `-j${maxWorkers}`;
+          clamped = true;
+          from = shortMatch[1];
+        }
+      }
+    }
+  }
+  return { cmd: out, clamped, from, to: clamped ? maxWorkers : null };
+}
+
 /** Atomically acquires a free slot (or reclaims a dead PID's slot) under the exclusive mutex. */
 export function tryAcquireSlot({
   slotsDir = SLOTS_DIR,
@@ -96,8 +186,9 @@ export function tryAcquireSlot({
       if (!table.slots[key]) {
         const token = table.nextToken++;
         table.slots[key] = { slot: s, pid, token, label, acquiredAt: Date.now() };
+        const activeSlots = Object.keys(table.slots).length;
         writeTableUnlocked(table, tablePath);
-        return { acquired: true, slot: s, token, pid };
+        return { acquired: true, slot: s, token, pid, activeSlots };
       }
     }
     writeTableUnlocked(table, tablePath);
@@ -150,8 +241,8 @@ function runSelftest() {
     const a1 = tryAcquireSlot({ slotsDir: tmpDir, maxSlots: 2, pid: process.pid, label: "w1" });
     const a2 = tryAcquireSlot({ slotsDir: tmpDir, maxSlots: 2, pid: process.pid, label: "w2" });
     const a3 = tryAcquireSlot({ slotsDir: tmpDir, maxSlots: 2, pid: process.pid, label: "w3" });
-    if (!a1.acquired || !a2.acquired || a3.acquired) {
-      throw new Error(`Expected 2 slots acquired and 3rd denied: ${JSON.stringify({ a1, a2, a3 })}`);
+    if (!a1.acquired || a1.activeSlots !== 1 || !a2.acquired || a2.activeSlots !== 2 || a3.acquired) {
+      throw new Error(`Expected 2 slots acquired (activeSlots 1,2) and 3rd denied: ${JSON.stringify({ a1, a2, a3 })}`);
     }
     // 2. Wrong token cannot steal/release slot 1
     const wrongRel = releaseSlot({ slotsDir: tmpDir, slot: a1.slot, token: 999999, pid: process.pid });
@@ -174,7 +265,20 @@ function runSelftest() {
     }
     const st = getSlotStatus({ slotsDir: tmpDir, maxSlots: 2 });
     if (st.active !== 0) throw new Error(`Expected 0 active slots after release, got ${st.active}`);
-    console.log("slot-lock selftest: 4/4 passed");
+    // 5. Concurrent Playwright E2E worker clamping
+    const c1 = clampPlaywrightWorkers(["pnpm", "exec", "playwright", "test", "--workers=3"], { activeSlots: 2 });
+    if (!c1.clamped || c1.cmd[4] !== "--workers=2") {
+      throw new Error(`Expected --workers=3 clamped to 2 when activeSlots=2: ${JSON.stringify(c1)}`);
+    }
+    const c2 = clampPlaywrightWorkers(["pnpm", "exec", "playwright", "test", "--workers=3"], { activeSlots: 1 });
+    if (c2.clamped || c2.cmd[4] !== "--workers=3") {
+      throw new Error(`Expected --workers=3 untouched when activeSlots=1: ${JSON.stringify(c2)}`);
+    }
+    const c3 = clampPlaywrightWorkers(["cargo", "test", "-j", "8"], { activeSlots: 2 });
+    if (c3.clamped || c3.cmd[3] !== "8") {
+      throw new Error(`Expected non-Playwright -j untouched: ${JSON.stringify(c3)}`);
+    }
+    console.log("slot-lock selftest: 5/5 passed");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -247,16 +351,33 @@ function runCli() {
     process.exit(143);
   });
 
+  const concurrentMaxWorkers = Number(process.env.FLEET_PLAYWRIGHT_CONCURRENT_MAX_WORKERS || 2);
+  const adjusted = clampPlaywrightWorkers(childCmd, {
+    activeSlots: lease.activeSlots,
+    maxWorkers: concurrentMaxWorkers,
+  });
+  if (adjusted.clamped) {
+    console.error(
+      `slot-lock: ${lease.activeSlots}/${maxSlots} heavy slots active; clamping Playwright E2E workers from ${adjusted.from} to ${adjusted.to}`,
+    );
+  }
+  const effectiveCmd = adjusted.cmd;
+
   try {
-    const res = spawnSync(childCmd[0], childCmd.slice(1), {
+    const res = spawnSync(effectiveCmd[0], effectiveCmd.slice(1), {
       stdio: "inherit",
-      env: { ...process.env, PATH: buildSafePath() },
+      env: {
+        ...process.env,
+        PATH: buildSafePath(),
+        FLEET_ACTIVE_HEAVY_SLOTS: String(lease.activeSlots),
+        ...(lease.activeSlots > 1 ? { FLEET_E2E_MAX_WORKERS: String(concurrentMaxWorkers) } : {}),
+      },
     });
     cleanup();
     process.exit(res.status ?? 1);
   } catch (err) {
     cleanup();
-    console.error(`slot-lock: failed to run ${childCmd[0]}: ${err?.message || err}`);
+    console.error(`slot-lock: failed to run ${effectiveCmd[0]}: ${err?.message || err}`);
     process.exit(1);
   }
 }

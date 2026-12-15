@@ -38,6 +38,42 @@ const WHITE = "\x1b[37m";
 let scrollOffset = 0;
 let prCache = { at: 0, items: [], key: "" };
 let hcCache = { at: 0, terminals: [], machines: [], ok: false };
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+let lastCpuSample = null;
+let lastCpuPct = 0;
+
+function readCpuTicks() {
+  let idle = 0;
+  let total = 0;
+  for (const c of os.cpus()) {
+    const t = c.times;
+    idle += t.idle;
+    total += t.user + t.nice + t.sys + t.idle + t.irq;
+  }
+  return { idle, total };
+}
+
+function sampleCpuPct() {
+  const now = Date.now();
+  const cur = readCpuTicks();
+  if (!lastCpuSample) {
+    Atomics.wait(SLEEP_BUF, 0, 0, 150);
+    const next = readCpuTicks();
+    const dt = next.total - cur.total;
+    const di = next.idle - cur.idle;
+    lastCpuSample = { at: Date.now(), ...next };
+    lastCpuPct = dt > 0 ? Math.max(0, Math.min(100, Math.round(((dt - di) / dt) * 100))) : 0;
+    return lastCpuPct;
+  }
+  if (now - lastCpuSample.at < 250) return lastCpuPct;
+  const dt = cur.total - lastCpuSample.total;
+  const di = cur.idle - lastCpuSample.idle;
+  lastCpuSample = { at: now, ...cur };
+  if (dt > 0) {
+    lastCpuPct = Math.max(0, Math.min(100, Math.round(((dt - di) / dt) * 100)));
+  }
+  return lastCpuPct;
+}
 
 function safeExec(cmd, timeout = 2500, cwd = undefined) {
   try {
@@ -73,9 +109,8 @@ function getMachineStats() {
     if (freeBytes > 0) usedGB = Math.max(0, (os.totalmem() - freeBytes) / 1024 ** 3);
   }
   const ramPct = Math.min(100, Math.round((usedGB / totalGB) * 100));
-  const cpuCores = os.cpus().length || 1;
   const load1 = os.loadavg()[0] || 0;
-  const cpuPct = Math.min(100, Math.round((load1 / cpuCores) * 100));
+  const cpuPct = sampleCpuPct();
 
   let diskFreeGB = 0;
   const df = safeExec(`df -k "${process.cwd()}"`);
@@ -85,7 +120,7 @@ function getMachineStats() {
   }
   const procs = safeExec("pgrep -f '(claude|codex|herdr)' | wc -l");
   const agentProcs = Number(procs) || 0;
-  return { totalGB, usedGB, ramPct, cpuPct, diskFreeGB, agentProcs };
+  return { totalGB, usedGB, ramPct, cpuPct, load1, diskFreeGB, agentProcs };
 }
 
 function resolveTargetRepo(stateData) {
@@ -282,11 +317,14 @@ function renderLines(width) {
   }
   lines.push("");
 
-  const barW = Math.max(12, Math.min(36, width - 26));
+  const barW = Math.max(10, Math.min(34, width - 28));
   const ramColor = stats.ramPct >= 95 ? RED : stats.ramPct >= 80 ? YELLOW : GREEN;
   const cpuColor = stats.cpuPct >= 85 ? RED : stats.cpuPct >= 60 ? YELLOW : GREEN;
-  lines.push(rule("MACHINE", width, `CPU ${stats.cpuPct}% · RAM ${stats.ramPct}% · Disk ${stats.diskFreeGB}G free`));
-  lines.push(`  CPU ${bar(stats.cpuPct, barW, cpuColor)} ${String(stats.cpuPct).padStart(3)}%`);
+  const machineMeta = width >= 58
+    ? `CPU ${stats.cpuPct}% · load ${stats.load1.toFixed(1)} · RAM ${stats.ramPct}% · Disk ${stats.diskFreeGB}G free`
+    : `CPU ${stats.cpuPct}% · RAM ${stats.ramPct}% · Disk ${stats.diskFreeGB}G free`;
+  lines.push(rule("MACHINE", width, machineMeta));
+  lines.push(`  CPU ${bar(stats.cpuPct, barW, cpuColor)} ${String(stats.cpuPct).padStart(3)}% ${DIM}load ${stats.load1.toFixed(1)}${R}`);
   lines.push(`  RAM ${bar(stats.ramPct, barW, ramColor)} ${stats.usedGB.toFixed(1)}/${stats.totalGB.toFixed(0)} GB`);
   lines.push(`  ${DIM}agent processes: ${stats.agentProcs} · hc terminals: ${hcSnap.terminals.length}${remoteTag}${R}`);
 
