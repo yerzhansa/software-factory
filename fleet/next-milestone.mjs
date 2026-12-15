@@ -130,7 +130,7 @@ export function buildKickoffPrompt({
   const wsLine = workspaceAlias ? `Target workspace: \`${workspaceAlias}\`.` : "";
   const fleetFlag = fleetId ? ` --fleet ${fleetId}` : "";
   const coordLine = coordinatorId
-    ? ` Report milestone status and Needs-You escalations back to Coordinator via \`hc send ${coordinatorId} "..."\`.`
+    ? ` Report milestone status, each review round verdict/blockers (especially BLOCK or P0/P1 or cross-milestone contract changes), and Needs-You escalations back to Coordinator via \`hc send ${coordinatorId} "..."\`.`
     : "";
 
   if (mode === "fleet") {
@@ -141,9 +141,9 @@ export function buildKickoffPrompt({
     return `/fleet Implement ${specRef}${localSpecNote} — **${milestone} ONLY** (fresh hc session; previous milestone is already merged on main). ${wsLine}${handoffLine} Resolve workspace via \`node ${FACTORY}/fleet/resolve-workspace.mjs\`, check pressure via \`node ${FACTORY}/fleet/governor.mjs --check --cwd .\`, run heavy builds/tests through \`node ${FACTORY}/fleet/slot-lock.mjs run -- <cmd>\`, dispatch all workers over \`hc\` (\`hc run --bg\`, \`hc wait --children\`, \`hc send\`), run the Automatic Verification Flow (spec-verification, e2e-video-verification, design-diff, regression-check, local-subsystem-models, formal-verification, fresh-code-review), update Herdr via \`node ${FACTORY}/fleet/state.mjs${fleetFlag}\`, and verify readiness with \`check-ready\`.${coordLine}`;
   }
   if (specsGitignored) {
-    return `/spec-pr Write and review the local spec (specsGitignored: true, keep specs/ local on disk with no GitHub PR) for **${milestone} ONLY** from \`${adrRel}\`. ${wsLine}${handoffLine} Keep later milestones out of scope, run coverage + ste-lint + fresh /review-spec rounds over hc using --local, and notify the human when the local spec is ready for approval to start /fleet.${coordLine}`;
+    return `/spec-pr Write and review the local spec (specsGitignored: true, keep specs/ local on disk with no GitHub PR) for **${milestone} ONLY** from \`${adrRel}\`. ${wsLine}${handoffLine} Keep later milestones out of scope, run coverage + ste-lint + fresh /review-spec rounds over hc using \`--local${fleetFlag}\`, and notify the human when the local spec is ready for approval to start /fleet.${coordLine}`;
   }
-  return `/spec-pr Write and review the Spec PR for **${milestone} ONLY** from \`${adrRel}\`. ${wsLine}${handoffLine} Keep later milestones out of scope, run coverage + ste-lint + fresh /review-spec rounds over hc, and notify the human when the Spec PR is ready to merge.${coordLine}`;
+  return `/spec-pr Write and review the Spec PR for **${milestone} ONLY** from \`${adrRel}\`. ${wsLine}${handoffLine} Keep later milestones out of scope, run coverage + ste-lint + fresh /review-spec rounds over hc${fleetFlag ? ` (passing \`${fleetFlag.trim()}\`)` : ""}, and notify the human when the Spec PR is ready to merge.${coordLine}`;
 }
 
 function hcRun(args, timeout = 120_000) {

@@ -53,11 +53,11 @@ For each round, starting at 1, run this in the background. It opens a fresh `spe
 
 - **Tracked Spec PR (`specsGitignored: false`):**
   ```bash
-  node ~/.software-factory/fleet/spec-review.mjs review --spec <absolute feature folder> --pr <PR URL> --round <n> --context <absolute ADR path>
+  node ~/.software-factory/fleet/spec-review.mjs review --spec <absolute feature folder> --pr <PR URL> --round <n> --context <absolute ADR path> [--fleet <fleet-id>]
   ```
 - **Local spec mode (`specsGitignored: true`):**
   ```bash
-  node ~/.software-factory/fleet/spec-review.mjs review --spec <absolute feature folder> --local --round <n> --context <absolute ADR path>
+  node ~/.software-factory/fleet/spec-review.mjs review --spec <absolute feature folder> --local --round <n> --context <absolute ADR path> [--fleet <fleet-id>]
   ```
 
 | Exit code | What to do |
@@ -72,6 +72,7 @@ After a round:
 2. Fix the real P0 and P1 findings, and leave P2 and P3 unless the fix is one line. Update every place that the change touches. Run the checker from step 1.5 again, because fixes bring long sentences back.
 3. Never change a decision that the human made in the ADR. Collect those findings as questions, with a recommended answer. Ask them together, one at a time.
 4. **If `specsGitignored: false`:** Commit and push. Post one short PR comment: the round, the verdict, what you fixed, and what you did not fix and why. Check it for private details first. **If `specsGitignored: true`:** Keep edits on disk and record a 1-line summary of the round in your final handoff.
+5. **Report to Coordinator (if running under `/coordinator`):** After **every** review round — especially on `BLOCK`, any `P0`/`P1` finding, or any fix that touches a cross-milestone contract — send a 1-line `hc send <coordinator>` update (`<fleet>: round <n> <verdict> | P0=<n> P1=<n> | <key blocker & fix / cross-milestone impact> | starting round <n+1> or ready`) so the Coordinator can keep sibling milestones in sync.
 
 Once a round passes, stop. If you still fix small findings after it, note them as edits that no reviewer has read.
 

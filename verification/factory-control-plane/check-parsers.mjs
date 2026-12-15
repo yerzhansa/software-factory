@@ -10,9 +10,12 @@
  * Real JS parser property checks for fleet/spec-review.mjs and fleet/next-milestone.mjs.
  */
 
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { buildReviewerName, missingFromSpec, normalizeHcStatus, readReport, resolveReviewTarget } from "../../fleet/spec-review.mjs";
 import { buildAgentName, slugify } from "../../fleet/next-milestone.mjs";
-import { carryForwardGate, checkReadyToMerge } from "../../fleet/state.mjs";
+import { carryForwardGate, checkReadyToMerge, updateStateFile } from "../../fleet/state.mjs";
 import { clampPlaywrightWorkers } from "../../fleet/slot-lock.mjs";
 import { collectNeedsYouItems } from "../../herdr-plugin/bin/fleet-view-tui.mjs";
 
@@ -367,6 +370,29 @@ check("NeedsYouSurfacesBlockedHcAndLanesWithoutDupes", () => {
     return `collectNeedsYouItems produced duplicate entries: ${JSON.stringify(deduped)}`;
   }
   return null;
+});
+
+// 11. Regression guard: updateStateFile with empty-string statePath falls back to resolveStatePath (never ENOENT rename to '')
+check("UpdateStateFileHandlesEmptyStatePath", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "state-empty-path-"));
+  const tmpFile = path.join(tmpDir, "fleet.json");
+  const prevEnv = process.env.FLEET_STATE_FILE;
+  process.env.FLEET_STATE_FILE = tmpFile;
+  try {
+    const st = updateStateFile((s) => {
+      s.milestone = "empty-path-check";
+    }, "");
+    if (st.milestone !== "empty-path-check" || !fs.existsSync(tmpFile)) {
+      return `updateStateFile(..., "") did not write fallback state file`;
+    }
+    return null;
+  } catch (err) {
+    return `updateStateFile(..., "") threw: ${err?.message || err}`;
+  } finally {
+    if (prevEnv === undefined) delete process.env.FLEET_STATE_FILE;
+    else process.env.FLEET_STATE_FILE = prevEnv;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 if (process.argv.includes("--json")) {

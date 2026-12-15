@@ -154,12 +154,13 @@ function writeStateUnlocked(state, statePath) {
 }
 
 /** Atomically reads, mutates, and replaces a fleet state file under its exclusive lock. */
-export function updateStateFile(mutator, statePath = resolveStatePath()) {
-  const lockDir = `${statePath}.lock`;
+export function updateStateFile(mutator, statePath) {
+  const targetPath = statePath || resolveStatePath();
+  const lockDir = `${targetPath}.lock`;
   return withFileLock(lockDir, () => {
-    const state = readStateUnlocked(statePath);
+    const state = readStateUnlocked(targetPath);
     mutator(state);
-    writeStateUnlocked(state, statePath);
+    writeStateUnlocked(state, targetPath);
     return state;
   });
 }

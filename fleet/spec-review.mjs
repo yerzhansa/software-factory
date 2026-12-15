@@ -203,7 +203,7 @@ export function normalizeHcStatus(raw) {
  * Atomically updates a review lane in fleet state under the shared lock.
  * When `lane.status !== "blocked"`, clears any stale blocked-reviewer question for that lane.
  */
-function setLane(id, lane, questionText = undefined, statePath = "") {
+function setLane(id, lane, questionText = undefined, statePath = undefined) {
   updateStateFile((state) => {
     state.lanes = [...state.lanes.filter((l) => l.id !== id), { id, ...lane }];
     if (questionText !== undefined) {
@@ -215,7 +215,7 @@ function setLane(id, lane, questionText = undefined, statePath = "") {
   }, statePath);
 }
 
-function setQuestion(id, text, statePath = "") {
+function setQuestion(id, text, statePath = undefined) {
   updateStateFile((state) => {
     state.questions = state.questions.filter((q) => q.id !== id);
     if (text) state.questions.push({ id, text, answered: false });
@@ -310,7 +310,7 @@ async function review(values) {
   const name = buildReviewerName(target.key, round, { local: target.local });
   const lane = target.laneId;
   const title = path.basename(spec);
-  const statePath = values.fleet ? resolveStatePath("", { fleetId: values.fleet }) : "";
+  const statePath = values.fleet ? resolveStatePath("", { fleetId: values.fleet }) : undefined;
 
   // Enforce at-most-one live reviewer per target and support seamless resume of a blocked round
   const liveForTarget = findLiveReviewers(target);
@@ -439,7 +439,7 @@ async function review(values) {
 
 function ready(values) {
   const target = resolveReviewTarget(values);
-  const statePath = values.fleet ? resolveStatePath("", { fleetId: values.fleet }) : "";
+  const statePath = values.fleet ? resolveStatePath("", { fleetId: values.fleet }) : undefined;
   const text = target.local
     ? `Local spec (${target.key}) is ready for you to read: ${values.title ?? ""}${values.spec ? ` (${path.resolve(values.spec)})` : ""}`.trim()
     : `Spec PR #${target.key} is ready for you to read: ${values.title ?? ""}`.trim();
@@ -520,7 +520,7 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
   else if (positionals[0] === "coverage") coverage(values);
   else if (positionals[0] === "ready") ready(values);
   else if (positionals[0] === "clear") {
-    const statePath = values.fleet ? resolveStatePath("", { fleetId: values.fleet }) : "";
+    const statePath = values.fleet ? resolveStatePath("", { fleetId: values.fleet }) : undefined;
     setQuestion(resolveReviewTarget(values).laneId, null, statePath);
   } else fail("use coverage, review, ready, clear, or --selftest");
 }
