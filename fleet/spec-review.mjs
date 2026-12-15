@@ -4,9 +4,9 @@
  * Plain deterministic code, no LLM calls of its own. Used by the /spec-pr skill.
  *
  *   node fleet/spec-review.mjs coverage --adr <file> --spec <abs feature folder>
- *   node fleet/spec-review.mjs review --spec <abs feature folder> --pr <url> --round <n> [--context <file>]... [--machine <name>]
- *   node fleet/spec-review.mjs ready  --pr <url> --title <text>
- *   node fleet/spec-review.mjs clear  --pr <url>
+ *   node fleet/spec-review.mjs review --spec <abs feature folder> (--pr <url> | --local [--slug <name>]) --round <n> [--context <file>]... [--machine <name>]
+ *   node fleet/spec-review.mjs ready  (--pr <url> | --local --spec <dir> | --slug <name>) --title <text>
+ *   node fleet/spec-review.mjs clear  (--pr <url> | --local --spec <dir> | --slug <name>)
  *   node fleet/spec-review.mjs --selftest
  *
  * Exit codes for `coverage`: 0 every ADR decision and behavior is in the spec, 10 some are missing.
@@ -18,6 +18,7 @@
  *   report, kills/removes the terminal, and clears the blocked question in `fleet/state.json`.
  */
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,9 +92,11 @@ function cleanupTerminal(terminalAddr) {
   hcSafe(["rm", terminalAddr], 15_000);
 }
 
-function findLiveReviewersForPr(prNum) {
-  const prefix = `spec-rev-${String(prNum).replace(/[^0-9]/g, "")}-r`;
-  const labeled = hcSafe(["ls", "--json", "--label", "role=spec-reviewer", "--label", `pr=${prNum}`], 10_000);
+function findLiveReviewers(target) {
+  const labeled = hcSafe(
+    ["ls", "--json", "--label", "role=spec-reviewer", "--label", `${target.hcLabelKey}=${target.hcLabelVal}`],
+    10_000,
+  );
   const labeledTerms = Array.isArray(labeled.terminals) ? labeled.terminals : [];
   const all = hcSafe(["ls", "--json"], 10_000);
   const allTerms = Array.isArray(all.terminals) ? all.terminals : [];
@@ -101,8 +104,8 @@ function findLiveReviewersForPr(prNum) {
   for (const t of [...labeledTerms, ...allTerms]) {
     if (!t || t.state === "finished") continue;
     const isMatch =
-      (t.labels?.role === "spec-reviewer" && String(t.labels?.pr) === String(prNum)) ||
-      (typeof t.name === "string" && t.name.startsWith(prefix));
+      (t.labels?.role === "spec-reviewer" && String(t.labels?.[target.hcLabelKey]) === String(target.hcLabelVal)) ||
+      (typeof t.name === "string" && t.name.startsWith(target.namePrefix));
     if (isMatch) {
       seen.set(t.address || t.name, t);
     }
@@ -116,9 +119,65 @@ function prNumber(url) {
   return match[1];
 }
 
-export function buildReviewerName(prNum, round) {
-  const cleanNum = String(prNum).replace(/[^0-9]/g, "");
-  return `spec-rev-${cleanNum}-r${round}`.slice(0, 32);
+export function normalizeLocalSlug(raw) {
+  return (
+    String(raw || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "local"
+  );
+}
+
+export function buildReviewerName(targetId, round, { local = false } = {}) {
+  if (!local) {
+    const cleanNum = String(targetId).replace(/[^0-9]/g, "");
+    return `spec-rev-${cleanNum}-r${round}`.slice(0, 32);
+  }
+  const slug = normalizeLocalSlug(targetId);
+  const prefix = "spec-rev-";
+  const roundSuffix = `-r${round}`;
+  const budget = Math.max(4, 32 - prefix.length - roundSuffix.length);
+  if (slug.length <= budget) {
+    return `${prefix}${slug}${roundSuffix}`;
+  }
+  const hash4 = crypto.createHash("sha256").update(slug).digest("hex").slice(0, 4);
+  const head = slug.slice(0, Math.max(1, budget - 5)).replace(/-+$/, "") || "spec";
+  return `${prefix}${head}-${hash4}${roundSuffix}`.slice(0, 32);
+}
+
+export function resolveReviewTarget(values) {
+  if (values.pr) {
+    const number = prNumber(values.pr);
+    return {
+      local: false,
+      key: number,
+      label: `PR #${number}`,
+      folderName: `pr-${number}`,
+      laneId: `spec-${number}`,
+      hcLabelKey: "pr",
+      hcLabelVal: number,
+      namePrefix: `spec-rev-${String(number).replace(/[^0-9]/g, "")}-r`,
+      pr: values.pr,
+    };
+  }
+  if (values.local || values.slug) {
+    const rawSlug = values.slug || (values.spec ? path.basename(path.resolve(values.spec)) : "");
+    if (!rawSlug) fail("--local requires --spec <abs feature folder> or --slug <name>");
+    const slug = normalizeLocalSlug(rawSlug);
+    const namePrefix = buildReviewerName(slug, 1, { local: true }).replace(/-r1$/, "-r");
+    return {
+      local: true,
+      key: slug,
+      label: `local spec "${slug}"`,
+      folderName: `local-${slug}`,
+      laneId: `spec-local-${slug}`,
+      hcLabelKey: "spec",
+      hcLabelVal: slug,
+      namePrefix,
+      pr: null,
+    };
+  }
+  fail("provide --pr <PR URL> or --local (--spec <dir> / --slug <name>)");
 }
 
 /**
@@ -188,11 +247,17 @@ function coverage(values) {
   process.exit(missing.length === 0 ? 0 : 10);
 }
 
-function brief({ spec, pr, round, report, context }) {
+function brief({ spec, cwd, pr, local, round, report, context }) {
+  const targetLine = local
+    ? `- Spec mode: local (gitignored \`specs/\` in \`${cwd}\`; no GitHub PR)`
+    : `- Pull request: ${pr}`;
+  const privacyRule = local
+    ? `- Keep the report focused on the spec and repository code at \`${cwd}\`.`
+    : `- The report may be posted on a public pull request. Keep local paths, names, keys and email addresses out of it.`;
   return `Review the feature spec in this folder. You did not write it. This is round ${round}.
 
 - Feature folder: \`${spec}\`
-- Pull request: ${pr}
+${targetLine}
 ${context.map((file) => `- Background: \`${file}\``).join("\n")}
 
 Rules:
@@ -201,7 +266,7 @@ Rules:
 - Report what is wrong or missing. Do not assume that the spec is right or wrong.
 - Every P0 or P1 needs evidence: the spec line, and the code, decision or scenario that shows the problem. Leave out contrived cases.
 - If a fix would change a decision that a human made, start the Concrete Fix cell with "Needs a human:".
-- The report may be posted on a public pull request. Keep local paths, names, keys and email addresses out of it.
+${privacyRule}
 - Use short, plain sentences.
 
 Write the full report, in the review-kit format, to \`${report}\`. That is the only file you may write. Then reply with the verdict and the number of P0, P1, P2 and P3 findings.
@@ -211,7 +276,7 @@ Write the full report, in the review-kit format, to \`${report}\`. That is the o
 async function review(values) {
   const round = Number(values.round);
   const spec = path.resolve(values.spec ?? "");
-  const number = prNumber(values.pr);
+  const target = resolveReviewTarget(values);
   if (!Number.isInteger(round) || round < 1) fail("--round must be 1 or more");
   if (round > MAX_ROUNDS) fail(`stop after ${MAX_ROUNDS} rounds and ask the human`);
   if (!values.spec || !fs.existsSync(path.join(spec, "spec.md"))) fail(`no spec.md in ${spec}`);
@@ -219,18 +284,18 @@ async function review(values) {
   for (const file of context) if (!fs.existsSync(file)) fail(`no background file at ${file}`);
 
   const cwd = execFileSync("git", ["-C", spec, "rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
-  const folder = path.join(FACTORY, "fleet", "reviews", `pr-${number}`);
+  const folder = path.join(FACTORY, "fleet", "reviews", target.folderName);
   fs.mkdirSync(folder, { recursive: true });
   const report = path.join(folder, `round-${round}.md`);
 
-  const name = buildReviewerName(number, round);
-  const lane = `spec-${number}`;
+  const name = buildReviewerName(target.key, round, { local: target.local });
+  const lane = target.laneId;
   const title = path.basename(spec);
 
-  // Enforce at-most-one live reviewer per PR and support seamless resume of a blocked round
-  const liveForPr = findLiveReviewersForPr(number);
-  const sameRoundLive = liveForPr.find((t) => t.name === name) || null;
-  for (const stale of liveForPr) {
+  // Enforce at-most-one live reviewer per target and support seamless resume of a blocked round
+  const liveForTarget = findLiveReviewers(target);
+  const sameRoundLive = liveForTarget.find((t) => t.name === name) || null;
+  for (const stale of liveForTarget) {
     if (stale !== sameRoundLive) {
       cleanupTerminal(stale.address || stale.name);
     }
@@ -247,7 +312,7 @@ async function review(values) {
       setLane(lane, { title, status: "verifying", note: `hc review round ${round} (resumed ${address})` });
     } else {
       const briefFile = path.join(folder, `round-${round}-brief.md`);
-      fs.writeFileSync(briefFile, brief({ spec, pr: values.pr, round, report, context }));
+      fs.writeFileSync(briefFile, brief({ spec, cwd, pr: target.pr, local: target.local, round, report, context }));
       setLane(lane, { title, status: "verifying", note: `hc review round ${round}` });
 
       const runArgs = [
@@ -261,7 +326,7 @@ async function review(values) {
         "--label",
         "role=spec-reviewer",
         "--label",
-        `pr=${number}`,
+        `${target.hcLabelKey}=${target.hcLabelVal}`,
         "--label",
         `round=${round}`,
       ];
@@ -300,9 +365,9 @@ async function review(values) {
         setLane(
           lane,
           { title, status: "blocked", note: `round ${round}: reviewer blocked (${address})` },
-          `Spec reviewer for PR #${number} needs input in hc terminal ${address} (${name})`,
+          `Spec reviewer for ${target.label} needs input in hc terminal ${address} (${name})`,
         );
-        notifyMac(`Spec review #${number} blocked`, `Check Herdr terminal ${address} (${name})`);
+        notifyMac(`Spec review (${target.label}) blocked`, `Check Herdr terminal ${address} (${name})`);
         fail(`the reviewer has a question in hc terminal ${address} (${name})`, 3);
       }
       if (status === "error") {
@@ -347,10 +412,15 @@ async function review(values) {
 }
 
 function ready(values) {
-  const number = prNumber(values.pr);
-  const text = `Spec PR #${number} is ready for you to read: ${values.title ?? ""}`.trim();
-  setQuestion(`spec-${number}`, text);
-  notifyMac(`Spec PR #${number} is ready for you`, values.title ?? values.pr);
+  const target = resolveReviewTarget(values);
+  const text = target.local
+    ? `Local spec (${target.key}) is ready for you to read: ${values.title ?? ""}${values.spec ? ` (${path.resolve(values.spec)})` : ""}`.trim()
+    : `Spec PR #${target.key} is ready for you to read: ${values.title ?? ""}`.trim();
+  setQuestion(target.laneId, text);
+  notifyMac(
+    target.local ? `Local spec ready: ${target.key}` : `Spec PR #${target.key} is ready for you`,
+    values.title ?? target.pr ?? target.key,
+  );
   console.log(text);
 }
 
@@ -373,7 +443,25 @@ function runSelftest() {
   const nm = buildReviewerName("1511", 2);
   if (!/^[a-z0-9_-]{1,32}$/.test(nm) || nm !== "spec-rev-1511-r2") fail(`selftest failed: bad hc name ${nm}`, 1);
 
-  console.log("spec-review selftest: 6/6 passed");
+  const locShort = buildReviewerName("004-auth", 1, { local: true });
+  const locLong1 = buildReviewerName("004-calendar-custom-workouts-release-2-extra-long", 1, { local: true });
+  const locLong2 = buildReviewerName("004-calendar-custom-workouts-release-2-extra-long", 2, { local: true });
+  if (
+    locShort !== "spec-rev-004-auth-r1" ||
+    !/^[a-z0-9_-]{1,32}$/.test(locLong1) ||
+    !/^[a-z0-9_-]{1,32}$/.test(locLong2) ||
+    locLong1 === locLong2 ||
+    !locLong2.endsWith("-r2")
+  ) {
+    fail(`selftest failed: bad local reviewer names ${JSON.stringify({ locShort, locLong1, locLong2 })}`, 1);
+  }
+
+  const tgt = resolveReviewTarget({ local: true, spec: "/tmp/repo/specs/009-local-flow" });
+  if (!tgt.local || tgt.key !== "009-local-flow" || tgt.laneId !== "spec-local-009-local-flow") {
+    fail(`selftest failed: bad local target ${JSON.stringify(tgt)}`, 1);
+  }
+
+  console.log("spec-review selftest: 8/8 passed");
   process.exit(0);
 }
 
@@ -383,6 +471,8 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
     options: {
       spec: { type: "string" },
       pr: { type: "string" },
+      local: { type: "boolean", default: false },
+      slug: { type: "string" },
       adr: { type: "string" },
       round: { type: "string" },
       title: { type: "string" },
@@ -395,6 +485,6 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
   if (positionals[0] === "review") await review(values);
   else if (positionals[0] === "coverage") coverage(values);
   else if (positionals[0] === "ready") ready(values);
-  else if (positionals[0] === "clear") setQuestion(`spec-${prNumber(values.pr)}`, null);
+  else if (positionals[0] === "clear") setQuestion(resolveReviewTarget(values).laneId, null);
   else fail("use coverage, review, ready, clear, or --selftest");
 }

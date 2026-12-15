@@ -21,7 +21,7 @@ One global control plane that works from **any folder** — **1 thin Layer-1 Coo
 
 ### 1. Specification & Review Engine (`.claude/skills/` + `.specify/`)
 - **`/grill-me`** — Grounded one-question-at-a-time specification interview with live repo inspection, domain glossary, automatic milestone splitting (`M1`, `M2`, …), and MADR 4.0 ADR output (`docs/adr/`).
-- **`/spec-pr`** — Takes an accepted ADR to a human-ready draft Spec PR: writes `spec.md`, runs `/humanizer` + `/asd-ste100` (`ste-lint.py`), checks 100% ADR decision/behavior coverage (`fleet/spec-review.mjs coverage`), and runs fresh isolated `/review-spec` rounds over `hc`.
+- **`/spec-pr`** — Takes an accepted ADR to a human-ready spec: writes `spec.md`, runs `/humanizer` + `/asd-ste100` (`ste-lint.py`), checks 100% ADR decision/behavior coverage (`fleet/spec-review.mjs coverage`), and runs fresh isolated `/review-spec` rounds over `hc`. Opens a draft Spec PR when `specs/` is tracked, or stays local on disk (`--local`, no PR) automatically when `specs/` is gitignored (`specsGitignored: true`).
 - **`spec-kit` v1.5.0** — `.specify/` scripts/templates + all 9 skills: `/speckit-constitution`, `/speckit-specify`, `/speckit-clarify`, `/speckit-plan`, `/speckit-tasks`, `/speckit-analyze`, `/speckit-checklist`, `/speckit-implement`, `/speckit-converge`.
 - **`review-kit`** (5 read-only stages; credits in `.claude/skills/review-kit-format.md`):
   - `/review-spec` — Product value, untestable requirements, adversarial triggers, security, cross-spec consistency
@@ -34,7 +34,7 @@ One global control plane that works from **any folder** — **1 thin Layer-1 Coo
 ### 2. Multi-Fleet Orchestrator & Automatic Verification (`fleet/` + `.claude/skills/`)
 - **`/coordinator`** — Single ultra-thin Layer-1 foreman watching all active fleets (`~/.fleet/fleets/*.json`), checking quota (`fleet/quota.mjs`), steering fleets over `hc send`, and surfacing only human decisions.
 - **`/fleet`** — Orchestrates ephemeral `hc` workers per milestone with:
-  - **Zero-registration workspace auto-discovery** (`fleet/resolve-workspace.mjs`): detects git root, GitHub remote, `docs/` gitignore rules, and optional private overrides in `~/.fleet/repos/<id>.json` or `~/.fleet/workspaces.json`.
+  - **Zero-registration workspace auto-discovery** (`fleet/resolve-workspace.mjs`): detects git root, GitHub remote, `docs/` and `specs/` gitignore rules (`docsGitignored`, `specsGitignored`), and optional private overrides in `~/.fleet/repos/<id>.json` or `~/.fleet/workspaces.json`.
   - **Mandatory Automatic Verification Flow** on every single PR to `main` and every umbrella PR: `spec-verification`, `e2e-video-verification` (blind video review), `design-diff` (element-by-element parity + boxed `board.png` + WCAG AA + focus + `break-ui`), `regression-check`, `local-subsystem-models`, `formal-verification`, and isolated `fresh-code-review`.
   - **SHA-stamped readiness gate** (`fleet/state.mjs set-gate` / `check-ready --sha <headSha>`): repair commits automatically invalidate stale gate approvals.
   - **Deterministic Resource Governor** (`fleet/governor.mjs` + `fleet/governor.json`) and **atomic heavy-run slot lock** (`fleet/slot-lock.mjs`, max 2 concurrent local builds/E2E/TLC runs with stale-PID recovery).
@@ -104,7 +104,7 @@ Add the deterministic `PreToolUse` and `UserPromptSubmit` hooks (plus `Read(~/.s
 
 ### 4. Run the Workflow
 1. **Grill → ADR:** In any project folder, run `/grill-me <feature idea>` and answer one question at a time until it saves an ADR and kicks off `/spec-pr`.
-2. **Skim & Merge Spec PR:** Review top-level behaviors and the Mermaid diagram on the draft Spec PR, then merge.
+2. **Review & Approve Spec:** Review top-level behaviors and the Mermaid diagram on the draft Spec PR and merge — or reply `"go"` in chat when `specs/` is gitignored locally (`specsGitignored: true`).
 3. **Orchestrate & Verify:** Run `/fleet Implement specs/001-<slug>/spec.md` (or run `/coordinator` in a dedicated Herdr pane to supervise multiple fleets at once).
 4. **Dock the Live Multi-Fleet View in Herdr:**
    - **Herdr.app (macOS GUI):**

@@ -112,7 +112,18 @@ function resolveFile(cwd, maybeRel) {
   return path.isAbsolute(maybeRel) ? maybeRel : path.resolve(cwd, maybeRel);
 }
 
-export function buildKickoffPrompt({ mode, milestone, specRel, adrRel, handoffAbs, workspaceAlias, coordinatorId, fleetId }) {
+export function buildKickoffPrompt({
+  mode,
+  milestone,
+  specRel,
+  specAbs,
+  adrRel,
+  handoffAbs,
+  workspaceAlias,
+  coordinatorId,
+  fleetId,
+  specsGitignored = false,
+}) {
   const handoffLine = handoffAbs
     ? `\nRead previous milestone handoff first: \`${handoffAbs}\`.`
     : "";
@@ -123,7 +134,14 @@ export function buildKickoffPrompt({ mode, milestone, specRel, adrRel, handoffAb
     : "";
 
   if (mode === "fleet") {
-    return `/fleet Implement ${specRel} — **${milestone} ONLY** (fresh hc session; previous milestone is already merged on main). ${wsLine}${handoffLine} Resolve workspace via \`node ${FACTORY}/fleet/resolve-workspace.mjs\`, check pressure via \`node ${FACTORY}/fleet/governor.mjs --check --cwd .\`, run heavy builds/tests through \`node ${FACTORY}/fleet/slot-lock.mjs run -- <cmd>\`, dispatch all workers over \`hc\` (\`hc run --bg\`, \`hc wait --children\`, \`hc send\`), run the Automatic Verification Flow (spec-verification, e2e-video-verification, design-diff, regression-check, local-subsystem-models, formal-verification, fresh-code-review), update Herdr via \`node ${FACTORY}/fleet/state.mjs${fleetFlag}\`, and verify readiness with \`check-ready\`.${coordLine}`;
+    const specRef = specsGitignored && specAbs ? specAbs : specRel;
+    const localSpecNote = specsGitignored
+      ? " (local gitignored spec: pass this absolute path to every worktree worker and never commit specs/ or git add -f specs/)"
+      : "";
+    return `/fleet Implement ${specRef}${localSpecNote} — **${milestone} ONLY** (fresh hc session; previous milestone is already merged on main). ${wsLine}${handoffLine} Resolve workspace via \`node ${FACTORY}/fleet/resolve-workspace.mjs\`, check pressure via \`node ${FACTORY}/fleet/governor.mjs --check --cwd .\`, run heavy builds/tests through \`node ${FACTORY}/fleet/slot-lock.mjs run -- <cmd>\`, dispatch all workers over \`hc\` (\`hc run --bg\`, \`hc wait --children\`, \`hc send\`), run the Automatic Verification Flow (spec-verification, e2e-video-verification, design-diff, regression-check, local-subsystem-models, formal-verification, fresh-code-review), update Herdr via \`node ${FACTORY}/fleet/state.mjs${fleetFlag}\`, and verify readiness with \`check-ready\`.${coordLine}`;
+  }
+  if (specsGitignored) {
+    return `/spec-pr Write and review the local spec (specsGitignored: true, keep specs/ local on disk with no GitHub PR) for **${milestone} ONLY** from \`${adrRel}\`. ${wsLine}${handoffLine} Keep later milestones out of scope, run coverage + ste-lint + fresh /review-spec rounds over hc using --local, and notify the human when the local spec is ready for approval to start /fleet.${coordLine}`;
   }
   return `/spec-pr Write and review the Spec PR for **${milestone} ONLY** from \`${adrRel}\`. ${wsLine}${handoffLine} Keep later milestones out of scope, run coverage + ste-lint + fresh /review-spec rounds over hc, and notify the human when the Spec PR is ready to merge.${coordLine}`;
 }
@@ -255,7 +273,29 @@ function runSelftest() {
     fail(`selftest failed: invalid hc agentName ${n1}`, 1);
   }
 
-  console.log("next-milestone selftest: 5/5 passed");
+  const pLocalFleet = buildKickoffPrompt({
+    mode: "fleet",
+    milestone: "M2: Calendar",
+    specRel: "specs/004-feature/spec.md",
+    specAbs: "/repo/specs/004-feature/spec.md",
+    specsGitignored: true,
+  });
+  const pLocalSpec = buildKickoffPrompt({
+    mode: "spec-pr",
+    milestone: "M2: Calendar",
+    adrRel: "docs/adr/0001-feature.md",
+    specsGitignored: true,
+  });
+  if (
+    !pLocalFleet.startsWith("/fleet Implement /repo/specs/004-feature/spec.md") ||
+    !pLocalFleet.includes("never commit specs/") ||
+    !pLocalSpec.includes("no GitHub PR") ||
+    !pLocalSpec.includes("--local")
+  ) {
+    fail(`selftest failed: bad local-spec kickoff prompts`, 1);
+  }
+
+  console.log("next-milestone selftest: 6/6 passed");
   process.exit(0);
 }
 
@@ -331,15 +371,18 @@ async function main() {
   const adrRel = values.adr || "";
   const fleetId = values.fleet || ws?.id || autoWs?.id || slug;
   const coordinatorId = values.coordinator || process.env.HC_TERMINAL_ID || "";
+  const specsGitignored = Boolean(ws?.specsGitignored ?? matchedByCwd?.specsGitignored ?? autoWs?.specsGitignored);
   const prompt = buildKickoffPrompt({
     mode,
     milestone: values.milestone,
     specRel,
+    specAbs,
     adrRel,
     handoffAbs,
     workspaceAlias: values.workspace || matchedByCwd?.alias || autoWs?.id,
     coordinatorId,
     fleetId,
+    specsGitignored,
   });
 
   const hcArgs = [

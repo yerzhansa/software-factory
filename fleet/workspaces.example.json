@@ -8,6 +8,7 @@
       "worktreeDir": "/Users/dev/projects/my-web-app/.worktrees",
       "gitAllowed": true,
       "docsGitignored": false,
+      "specsGitignored": false,
       "readOnStart": [
         "CLAUDE.md",
         "AGENTS.md"
@@ -26,6 +27,7 @@
       "worktreeDir": "/Users/dev/projects/my-api/.worktrees",
       "gitAllowed": true,
       "docsGitignored": false,
+      "specsGitignored": false,
       "readOnStart": [
         "CLAUDE.md"
       ],

@@ -10,7 +10,7 @@
  * Real JS parser property checks for fleet/spec-review.mjs and fleet/next-milestone.mjs.
  */
 
-import { buildReviewerName, missingFromSpec, readReport } from "../../fleet/spec-review.mjs";
+import { buildReviewerName, missingFromSpec, readReport, resolveReviewTarget } from "../../fleet/spec-review.mjs";
 import { buildAgentName, slugify } from "../../fleet/next-milestone.mjs";
 import { carryForwardGate, checkReadyToMerge } from "../../fleet/state.mjs";
 import { clampPlaywrightWorkers } from "../../fleet/slot-lock.mjs";
@@ -55,6 +55,36 @@ check("HcNameFormatValid", () => {
         return `buildReviewerName(${JSON.stringify(pr)}, ${r}) => ${JSON.stringify(name)} violates ^[a-z0-9_-]{1,32}$`;
       }
     }
+  }
+  const localSlugs = [
+    "",
+    "---",
+    "004-auth",
+    "004-calendar-custom-workouts-release-2-very-long-slug",
+    "004-calendar-custom-workouts-release-2-very-long-slug-b",
+    "UPPER_CASE/slash.dot 日本語!!!",
+  ];
+  for (const slug of localSlugs) {
+    const names = new Set();
+    for (const r of rounds) {
+      const name = buildReviewerName(slug, r, { local: true });
+      if (!HC_NAME_RE.test(name) || !name.endsWith(`-r${r}`)) {
+        return `local buildReviewerName(${JSON.stringify(slug)}, ${r}) => ${JSON.stringify(name)} invalid`;
+      }
+      names.add(name);
+    }
+    if (names.size !== rounds.length) {
+      return `local buildReviewerName collided across rounds for ${JSON.stringify(slug)}`;
+    }
+    const tgt = resolveReviewTarget({ local: true, spec: `/tmp/repo/specs/${slug || "empty"}` });
+    if (!tgt.local || tgt.hcLabelKey !== "spec" || !tgt.folderName.startsWith("local-")) {
+      return `resolveReviewTarget failed for local slug ${JSON.stringify(slug)}: ${JSON.stringify(tgt)}`;
+    }
+  }
+  const longA = buildReviewerName("004-calendar-custom-workouts-release-2-very-long-slug", 1, { local: true });
+  const longB = buildReviewerName("004-calendar-custom-workouts-release-2-very-long-slug-b", 1, { local: true });
+  if (longA === longB) {
+    return `two distinct long local slugs collided on reviewer name: ${longA}`;
   }
   return null;
 });

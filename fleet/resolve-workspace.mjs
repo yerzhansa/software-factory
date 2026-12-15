@@ -6,7 +6,7 @@
  * Resolution order:
  *   1. Explicit `--workspace <alias>` matched against `~/.fleet/repos/<alias>.json` or `fleet/workspaces.json`.
  *   2. Explicit `--cwd <dir>` or current folder (`process.cwd()`):
- *      - Detects git root (`git rev-parse --show-toplevel`), GitHub remote (`origin`), and whether `docs/` is gitignored.
+ *      - Detects git root (`git rev-parse --show-toplevel`), GitHub remote (`origin`), and whether `docs/` or `specs/` is gitignored.
  *      - Merges any private local config from `~/.fleet/repos/<id>.json` (never committed to public repos).
  *      - Falls back to `kind: "local"` (`gitAllowed: false`) for non-git personal folders.
  *
@@ -64,15 +64,20 @@ export function parseGithubRepo(remoteUrl) {
 }
 
 function isPathIgnoredByGit(repoRoot, relPath) {
-  try {
-    execFileSync("git", ["-C", repoRoot, "check-ignore", "-q", relPath], {
-      stdio: "ignore",
-      timeout: 3_000,
-    });
-    return true;
-  } catch {
-    return false;
+  const clean = String(relPath || "").replace(/\/+$/, "");
+  const candidates = clean ? [clean, `${clean}/`, `${clean}/.ignore-probe`] : [relPath];
+  for (const probe of candidates) {
+    try {
+      execFileSync("git", ["-C", repoRoot, "check-ignore", "-q", probe], {
+        stdio: "ignore",
+        timeout: 3_000,
+      });
+      return true;
+    } catch {
+      // try next form (e.g. `specs/` trailing-slash rule when dir does not exist yet)
+    }
   }
+  return false;
 }
 
 function loadPrivateRepoConfigs() {
@@ -141,6 +146,7 @@ export function resolveWorkspace({ workspace = "", cwd = process.cwd() } = {}) {
         worktreeDir: isLocal ? "" : found.worktreeDir || path.join(root, ".worktrees"),
         gitAllowed: !isLocal,
         docsGitignored: isLocal ? false : (found.docsGitignored ?? isPathIgnoredByGit(root, "docs")),
+        specsGitignored: isLocal ? false : (found.specsGitignored ?? isPathIgnoredByGit(root, "specs")),
         readOnStart: found.readOnStart || detectReadOnStart(root),
         stateFile: found.stateFile || "",
         designSystem: found.designSystem || null,
@@ -184,6 +190,7 @@ export function resolveWorkspace({ workspace = "", cwd = process.cwd() } = {}) {
       worktreeDir: repoMatch?.worktreeDir || path.join(repoRoot, ".worktrees"),
       gitAllowed: true,
       docsGitignored: repoMatch?.docsGitignored ?? isPathIgnoredByGit(repoRoot, "docs"),
+      specsGitignored: repoMatch?.specsGitignored ?? isPathIgnoredByGit(repoRoot, "specs"),
       readOnStart: repoMatch?.readOnStart || detectReadOnStart(repoRoot),
       stateFile: "",
       designSystem: repoMatch?.designSystem || null,
@@ -203,6 +210,7 @@ export function resolveWorkspace({ workspace = "", cwd = process.cwd() } = {}) {
     worktreeDir: "",
     gitAllowed: false,
     docsGitignored: false,
+    specsGitignored: false,
     readOnStart: matched?.readOnStart || detectReadOnStart(resolvedCwd),
     stateFile: matched?.stateFile || "",
     designSystem: null,

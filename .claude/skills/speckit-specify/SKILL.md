@@ -12,7 +12,7 @@ metadata:
 > **Paths.** This skill runs from any folder. The factory is `~/.software-factory` (linked by `./install.sh`).
 > - Paths here that start with `.specify/`, `fleet/`, `.github/` or `.claude/skills/` are in the factory, not in the current project. Use their absolute path.
 > - Run factory scripts with the feature folder set, for example `SPECIFY_INIT_DIR=~/.software-factory SPECIFY_FEATURE_DIRECTORY=<absolute feature folder> ~/.software-factory/.specify/scripts/bash/check-prerequisites.sh --json --paths-only`. A folder that the user names wins over `.specify/feature.json`.
-> - Paths that start with `specs/` or `docs/` are in the target project. In public repos with gitignored `docs/` (`docsGitignored: true`), specs stay in `specs/<NNN-slug>/` and ADRs stay local in `docs/adr/` — keep local paths, keys, and personal details out of specs.
+> - Paths that start with `specs/` or `docs/` are in the target project. When `docsGitignored: true`, ADRs stay local in `docs/adr/`. When `specsGitignored: true`, specs also stay local on disk in `specs/<NNN-slug>/` (never commit or `git add -f specs/`); otherwise keep local paths, keys, and personal details out of tracked specs.
 ## User Input
 
 ```text

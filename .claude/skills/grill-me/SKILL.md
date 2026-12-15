@@ -8,7 +8,7 @@ disable-model-invocation: true
 > **Paths.** This skill runs from any folder. The factory is `~/.software-factory`.
 > - Paths here that start with `.specify/`, `fleet/`, `.github/` or `.claude/skills/` are in the factory, not in the current project. Use their absolute path (`~/.software-factory/...`).
 > - Run factory scripts with the feature folder set, for example `SPECIFY_INIT_DIR=~/.software-factory SPECIFY_FEATURE_DIRECTORY=<absolute feature folder> ~/.software-factory/.specify/scripts/bash/check-prerequisites.sh --json --paths-only`. A folder that the user names wins over `.specify/feature.json`.
-> - Paths that start with `specs/` or `docs/` are in the target project. In public repos with gitignored `docs/` (`docsGitignored: true`), specs stay in `specs/<NNN-slug>/` and ADRs stay local in `docs/adr/` — keep local paths, keys, and personal details out of specs.
+> - Paths that start with `specs/` or `docs/` are in the target project. When `docsGitignored: true`, ADRs stay local in `docs/adr/`. When `specsGitignored: true`, specs also stay local in `specs/<NNN-slug>/` with no Spec PR; otherwise specs ship in a Spec PR (keep local paths, keys, and personal details out of tracked specs).
 > - If the factory's `CLAUDE.md` is not in your context, read it first.
 
 # Grill Me (Grounded in Live Docs & Code) -> MADR 4.0 ADR
@@ -21,7 +21,7 @@ Combines live-repo grounding and domain modeling with a strict one-question-at-a
    - Run `node ~/.software-factory/fleet/resolve-workspace.mjs --cwd "$(pwd)"` (or check `~/.fleet/workspaces.json`) to resolve the target workspace (e.g., `my-web-app`, `my-api`, `local-research`, or current repo).
    - Read all `readOnStart` files for that workspace (`CLAUDE.md`, `AGENTS.md`, `STATE.md`, design tokens, existing ADRs/specs/glossary) AND inspect the relevant live source files (use a read-only `Explore` subagent if >5 lookups are needed).
    - **Never ask the user for facts you can verify from the codebase or existing docs.**
-   - If the workspace has `gitAllowed: false` (`local`), never suggest GitHub PRs or pushing local notes. If `docsGitignored: true`, never `git add -f docs/`.
+   - If the workspace has `gitAllowed: false` (`local`), never suggest GitHub PRs or pushing local notes. If `docsGitignored: true`, never `git add -f docs/`. If `specsGitignored: true`, never `git add -f specs/` or suggest a Spec PR.
 
 1. **One question per turn (strict).** Never dump multiple questions in one message. Ask the single highest-leverage unresolved decision on the current frontier, then wait for the user's answer.
 
@@ -50,7 +50,7 @@ Combines live-repo grounding and domain modeling with a strict one-question-at-a
      - `stateful_arch: true | false` — Does this touch state machines, concurrency, async flows, auth/OAuth, sync, billing, or DB schema? *(If `true`, `/fleet` will run Architecture + fast modular TLC + infra Mermaid before `/review-plan`.)*
    Mark any secondary detail the user chooses not to pin down as **`(Assumed)`** (or `*(standing autonomy)*`). **Never fabricate undecided sections as settled facts.**
 
-6. **Confirm once, before emitting.** Do not write the ADR until the user confirms shared understanding. In that last question, say that a yes also writes the spec and opens a draft PR, and say if the repo is public. This is the only go-ahead that the next steps need.
+6. **Confirm once, before emitting.** Do not write the ADR until the user confirms shared understanding. In that last question, say whether a yes writes a local gitignored spec (`specsGitignored: true`, no PR) or opens a draft Spec PR (`specsGitignored: false`, and say if the repo is public), then runs fresh `/review-spec` rounds. This is the only go-ahead that the next steps need.
 
 ## Output: MADR 4.0 ADR for `/speckit-specify`
 

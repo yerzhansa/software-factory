@@ -20,10 +20,10 @@ From now until the user says otherwise, you are the **fleet orchestrator** runni
    ```bash
    node ~/.software-factory/fleet/resolve-workspace.mjs --cwd "$(pwd)"
    ```
-   - Returns `id`, `kind` (`"code"` or `"local"`), `path`, `githubRepo`, `worktreeDir`, `gitAllowed`, `docsGitignored`, `readOnStart`, `designSystem`, and `stateFile`.
+   - Returns `id`, `kind` (`"code"` or `"local"`), `path`, `githubRepo`, `worktreeDir`, `gitAllowed`, `docsGitignored`, `specsGitignored`, `readOnStart`, `designSystem`, and `stateFile`.
    - Instruct every worker to read `readOnStart` files (`CLAUDE.md`, `AGENTS.md`, tokens, `stateFile`) BEFORE editing anything.
    - **If `kind: "local"` (`gitAllowed: false`, e.g., `research`, `planning`, `writing`):** Skip git worktrees, spec-kit, and GitHub PRs completely. Spawn read-only `researcher` / writer `hc` lanes that save reports to your local folder and update `stateFile`.
-   - **If `kind: "code"`:** Create every git worktree inside the **target** repo at `<worktreeDir>/<branch>`. If `docsGitignored: true`, NEVER `git add -f docs/` or open PRs targeting `docs/`.
+   - **If `kind: "code"`:** Create every git worktree inside the **target** repo at `<worktreeDir>/<branch>`. If `docsGitignored: true`, NEVER `git add -f docs/` or open PRs targeting `docs/`. If `specsGitignored: true`, ALWAYS pass the **absolute `<main-repo>/specs/<NNN-slug>/spec.md`** path into every worker brief (git worktrees do not copy gitignored `specs/`), keep spec updates on disk only, and NEVER `git add -f specs/` or commit `specs/` into PRs.
 2. **Per-fleet state & live `hc` identity:**
    - All state updates go to this fleet's own file (`~/.fleet/fleets/<id>.json`) via `node ~/.software-factory/fleet/state.mjs --fleet <id> ...`.
    - Run `state.mjs --fleet <id> reconcile` at startup or after compaction to clear any dead `"running"` lanes safely.
@@ -70,7 +70,7 @@ From now until the user says otherwise, you are the **fleet orchestrator** runni
 
 ### Build Loop (Per Slice / Sub-PR)
 - Spawn isolated `developer` `hc` workers in `<repo>/.worktrees/<branch>` (each with its own log folder `<scratch>/fleet/<lane>/`).
-- Every worker implements scoped tasks, binds `D-XXX` decisions to behavioral/property tests, updates `spec.md` in the same PR if any behavior changed, and runs Layer 0 static/lint/unit checks.
+- Every worker implements scoped tasks, binds `D-XXX` decisions to behavioral/property tests, updates `spec.md` if any behavior changed (in the same PR when `specsGitignored: false`, or on disk at `<main-repo>/specs/<NNN-slug>/spec.md` without committing when `specsGitignored: true`), and runs Layer 0 static/lint/unit checks.
 - For intermediate sub-PRs merging into a temporary **epic branch**: run fast checks + 1 fresh `reviewer` (`/review-impl` + `/review-pr`, P0/P1 only, max 3–4 rounds), fix P0/P1, merge to epic, kill/remove terminal & clean worktree.
 
 ### Step 5.5 — AUTOMATIC VERIFICATION FLOW (Mandatory Before Ready-to-Merge)
@@ -127,12 +127,12 @@ Only when `check-ready` exits `0` (and CI is green) may you merge (or present th
 
 ## Scope
 - You own: <files/dirs/topic>
-- Do not touch: <sibling-owned files, gitignored docs/, .env*, test/lint configs unless explicitly tasked>
+- Do not touch: <sibling-owned files, gitignored docs/ or specs/ in git commits, .env*, test/lint configs unless explicitly tasked>
 - Do NOT spawn subagents (no Claude Agent tool, no nested hc run).
 - Peer messaging: <NONE (strict isolation for reviewers/verifiers) | ALLOWED ONLY with <peer-name> for <topic>, max 3 turns then escalate to $HC_TERMINAL_ID>
 
 ## Constraints
-<Spec D-IDs, worktree path, heavy commands via slot-lock.mjs run, never git add -f gitignored docs/, never gh pr merge --admin, never unset mock server env vars.>
+<Spec D-IDs, worktree path, absolute spec.md path when specsGitignored: true, heavy commands via slot-lock.mjs run, never git add -f gitignored docs/ or specs/, never gh pr merge --admin, never unset mock server env vars.>
 
 ## Done when
 <Concrete checkable criteria.>

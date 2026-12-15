@@ -120,6 +120,7 @@ Save as `~/.fleet/repos/my-app.json`:
   "worktreeDir": "/Users/you/projects/my-app/.worktrees",
   "gitAllowed": true,
   "docsGitignored": false,
+  "specsGitignored": false,
   "readOnStart": ["CLAUDE.md", "AGENTS.md", "src/styles/tokens.css"],
   "designSystem": {
     "tokens": "src/styles/tokens.css",

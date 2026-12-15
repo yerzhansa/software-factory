@@ -411,8 +411,8 @@ const DESTRUCTIVE_SEGMENT_RULES = [
     re: /\bgit\b[^\n]*\bstash\b[^\n]*\b(?:drop|clear)\b/,
   },
   {
-    name: "Force-adding gitignored docs/ directory",
-    re: /\bgit\b[^\n]*\badd\b[^\n]*(?:-f\b|--force\b)[^\n]*\bdocs(?:\/|\b)/i,
+    name: "Force-adding gitignored docs/ or specs/ directory",
+    re: /\bgit\b[^\n]*\badd\b(?=[^\n]*(?:\s-f\b|\s--force\b))[^\n]*\b(?:docs|specs)(?:\/|\b)/i,
   },
 
   // GitHub admin & branch-protection bypass
@@ -649,6 +649,8 @@ function runSelftest() {
     { name: "block git push origin +main", expectAllow: false, mode: "pre-tool", payload: { tool_name: "Bash", tool_input: { command: "git push origin +main" } } },
     { name: "block git branch -D", expectAllow: false, mode: "pre-tool", payload: { tool_name: "Bash", tool_input: { command: "git branch -D old-branch" } } },
     { name: "block git add -f docs/", expectAllow: false, mode: "pre-tool", payload: { tool_name: "Bash", tool_input: { command: "git add -f docs/adr/0097.md" } } },
+    { name: "block git add -f specs/", expectAllow: false, mode: "pre-tool", payload: { tool_name: "Bash", tool_input: { command: "git add -f specs/004-calendar/spec.md" } } },
+    { name: "block git add specs/ --force", expectAllow: false, mode: "pre-tool", payload: { tool_name: "Bash", tool_input: { command: "git add specs/004-calendar/spec.md --force" } } },
     { name: "block gh pr merge --admin", expectAllow: false, mode: "pre-tool", payload: { tool_name: "Bash", tool_input: { command: "gh pr merge 1510 --squash --admin" } } },
     { name: "block commit msg $(gh pr merge --admin)", expectAllow: false, mode: "pre-tool", payload: { tool_name: "Bash", tool_input: { command: 'git commit -m "$(gh pr merge 1510 --admin)"' } } },
     { name: "block echo $(DROP TABLE)", expectAllow: false, mode: "pre-tool", payload: { tool_name: "Bash", tool_input: { command: 'echo $(sqlite3 app.db "DROP TABLE turns;")' } } },
@@ -671,6 +673,7 @@ function runSelftest() {
     { name: "allow git checkout -b", expectAllow: true, mode: "pre-tool", payload: { tool_name: "Bash", tool_input: { command: "git checkout -b feature/new-chat" } } },
     { name: "allow git push --force-with-lease feature", expectAllow: true, mode: "pre-tool", payload: { tool_name: "Bash", tool_input: { command: "git push --force-with-lease origin feature/chat" } } },
     { name: "allow git branch -d merged", expectAllow: true, mode: "pre-tool", payload: { tool_name: "Bash", tool_input: { command: "git branch -d feature/merged" } } },
+    { name: "allow normal git add specs/ (tracked repos)", expectAllow: true, mode: "pre-tool", payload: { tool_name: "Bash", tool_input: { command: "git add specs/004-calendar/spec.md" } } },
     { name: "allow git clean -nd dry run", expectAllow: true, mode: "pre-tool", payload: { tool_name: "Bash", tool_input: { command: "git clean -nd" } } },
     { name: "allow gh pr merge normal", expectAllow: true, mode: "pre-tool", payload: { tool_name: "Bash", tool_input: { command: "gh pr merge 1510 --squash" } } },
     { name: "allow commit message mentioning DROP TABLE", expectAllow: true, mode: "pre-tool", payload: { tool_name: "Bash", tool_input: { command: 'git commit -m "fix: guard DROP TABLE and rm -rf /"' } } },
