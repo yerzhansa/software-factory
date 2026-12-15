@@ -30,8 +30,9 @@ You are the **single top-level foreman** across **all** active fleets — both *
 5. **Reconcile & Clean Up:**
    - Run `node ~/.software-factory/fleet/state.mjs --fleet <id> reconcile` whenever a fleet has stale `"running"` lanes.
    - Kill and remove finished child panes immediately (`hc kill <t> && hc rm <t>`).
-6. **Hard Human-Only Gates (never bypass):**
+6. **Hard Human-Only Gates (never bypass) & Live `NEEDS YOU` Sync:**
    - `Version Packages` / release PRs, production deploys (`wrangler deploy`), App Store / Microsoft Store submissions, paid billing activation, and deleting real data.
+   - Whenever you surface a **Needs Your Call** decision in chat, ALSO persist it into that fleet's state via `node ~/.software-factory/fleet/state.mjs --fleet <id> ask --id <slug> --text "<1-line decision>"` (and clear it with `answer --id <slug>` once the human decides) so the docked Herdr Multi-Fleet TUI `NEEDS YOU` panel stays in sync.
 
 ## Status Report Format (Default Response)
 

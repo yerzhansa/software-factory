@@ -10,10 +10,11 @@
  * Real JS parser property checks for fleet/spec-review.mjs and fleet/next-milestone.mjs.
  */
 
-import { buildReviewerName, missingFromSpec, readReport, resolveReviewTarget } from "../../fleet/spec-review.mjs";
+import { buildReviewerName, missingFromSpec, normalizeHcStatus, readReport, resolveReviewTarget } from "../../fleet/spec-review.mjs";
 import { buildAgentName, slugify } from "../../fleet/next-milestone.mjs";
 import { carryForwardGate, checkReadyToMerge } from "../../fleet/state.mjs";
 import { clampPlaywrightWorkers } from "../../fleet/slot-lock.mjs";
+import { collectNeedsYouItems } from "../../herdr-plugin/bin/fleet-view-tui.mjs";
 
 const results = [];
 
@@ -327,6 +328,43 @@ check("ClampPlaywrightWorkersUnderConcurrency", () => {
     if (res.clamped || JSON.stringify(res.cmd) !== JSON.stringify(cmd)) {
       return `Wrongly modified ${JSON.stringify(cmd)} => ${JSON.stringify(res)}`;
     }
+  }
+  return null;
+});
+
+// 10. Status normalization & TUI NEEDS YOU aggregation (blocked hc terminals + blocked lanes + dedup)
+check("NeedsYouSurfacesBlockedHcAndLanesWithoutDupes", () => {
+  // hc get returns object status; hc ls returns string status
+  const obj = normalizeHcStatus({ app: "claude-code", kind: "permission", msg: "approve plan", state: "blocked" });
+  const str = normalizeHcStatus("blocked");
+  if (obj.state !== "blocked" || obj.msg !== "approve plan" || str.state !== "blocked") {
+    return `normalizeHcStatus failed: ${JSON.stringify({ obj, str })}`;
+  }
+  // Blocked hc agent + blocked lane both surface even when fleet questions[] is empty
+  const items = collectNeedsYouItems({
+    openQs: [],
+    hcAgents: [
+      { address: "t81", name: "spec-rev-1571-r1", state: "live", status: "blocked" },
+      { address: "t82", name: "finished-agent", state: "finished", status: "blocked" },
+      { address: "t83", name: "working-agent", state: "live", status: "working" },
+    ],
+    blockedDetails: { t81: "approve plan" },
+    allLanes: [
+      { fleetId: "enduragent-release", id: "release-0141", title: "Store submit", status: "blocked", note: "waiting on operator", terminal: "t6x" },
+      { fleetId: "enduragent-desktop", id: "epic", title: "Epic", status: "verifying", terminal: "t5z" },
+    ],
+  });
+  if (items.length !== 2 || items[0].tag !== "hc:t81" || !items[0].text.includes("approve plan") || items[1].tag !== "enduragent-release:release-0141") {
+    return `collectNeedsYouItems missed blocked hc or lane: ${JSON.stringify(items)}`;
+  }
+  // Deduplicates when an open question already covers the blocked terminal or lane
+  const deduped = collectNeedsYouItems({
+    openQs: [{ fleetId: "f1", id: "spec-1571", text: "Reviewer needs input in hc terminal t81 (spec-rev-1571-r1)" }],
+    hcAgents: [{ address: "t81", name: "spec-rev-1571-r1", state: "live", status: "blocked" }],
+    allLanes: [{ fleetId: "f1", id: "spec-1571", title: "Spec", status: "blocked", terminal: "t81" }],
+  });
+  if (deduped.length !== 1 || deduped[0].kind !== "question") {
+    return `collectNeedsYouItems produced duplicate entries: ${JSON.stringify(deduped)}`;
   }
   return null;
 });

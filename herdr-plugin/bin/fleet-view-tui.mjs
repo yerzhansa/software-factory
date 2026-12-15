@@ -11,13 +11,14 @@
  * Pass `--once` to render a single frame to stdout and exit.
  */
 
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { FLEETS_DIR, LEGACY_STATE_PATH, listAllFleets, readStateUnlocked } from "../../fleet/state.mjs";
 import { formatQuotaSummary, readClaudeQuota } from "../../fleet/quota.mjs";
+import { normalizeHcStatus } from "../../fleet/spec-review.mjs";
 
 const ONCE = process.argv.includes("--once");
 const FACTORY_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -37,7 +38,7 @@ const WHITE = "\x1b[37m";
 
 let scrollOffset = 0;
 let prCache = { at: 0, items: [], key: "" };
-let hcCache = { at: 0, terminals: [], machines: [], ok: false };
+let hcCache = { at: 0, terminals: [], machines: [], blockedDetails: {}, ok: false };
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 let lastCpuSample = null;
 let lastCpuPct = 0;
@@ -139,26 +140,94 @@ function resolveTargetRepo(stateData) {
   return { repo: "", cwd: process.cwd() };
 }
 
+function fetchBlockedDetail(address) {
+  try {
+    const out = execFileSync("hc", ["get", String(address), "--json"], {
+      encoding: "utf8",
+      timeout: 1500,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (!out) return "";
+    const parsed = JSON.parse(out);
+    return normalizeHcStatus(parsed?.status).msg || "";
+  } catch {
+    return "";
+  }
+}
+
 function getHcSnapshot() {
   const now = Date.now();
   if (now - hcCache.at < 2000) return hcCache;
   const raw = safeExec("hc ls --json", 2000);
   if (!raw) {
-    hcCache = { at: now, terminals: [], machines: [], ok: false };
+    hcCache = { at: now, terminals: [], machines: [], blockedDetails: {}, ok: false };
     return hcCache;
   }
   try {
     const parsed = JSON.parse(raw);
+    const terminals = Array.isArray(parsed.terminals) ? parsed.terminals : [];
+    const blockedDetails = {};
+    for (const t of terminals) {
+      if (t?.state !== "finished" && t?.address && normalizeHcStatus(t.status).state === "blocked") {
+        const msg = fetchBlockedDetail(t.address);
+        if (msg) blockedDetails[t.address] = msg;
+      }
+    }
     hcCache = {
       at: now,
-      terminals: Array.isArray(parsed.terminals) ? parsed.terminals : [],
+      terminals,
       machines: Array.isArray(parsed.machines) ? parsed.machines : [],
+      blockedDetails,
       ok: true,
     };
   } catch {
-    hcCache = { at: now, terminals: [], machines: [], ok: false };
+    hcCache = { at: now, terminals: [], machines: [], blockedDetails: {}, ok: false };
   }
   return hcCache;
+}
+
+/**
+ * Aggregates everything needing human input across open fleet questions, live blocked `hc`
+ * terminals (matching Herdr's sidebar "Needs you"), and blocked fleet lanes without duplicates.
+ */
+export function collectNeedsYouItems({ openQs = [], allLanes = [], hcAgents = [], blockedDetails = {} } = {}) {
+  const items = [];
+  const coveredTerminals = new Set();
+  const coveredLaneKeys = new Set();
+
+  for (const q of openQs) {
+    const text = String(q.text || "");
+    items.push({ tag: `${q.fleetId}:${q.id || "q"}`, text, kind: "question" });
+    if (q.fleetId && q.id) coveredLaneKeys.add(`${q.fleetId}:${q.id}`);
+  }
+
+  for (const a of hcAgents) {
+    if (!a || a.state === "finished") continue;
+    const norm = normalizeHcStatus(a.status);
+    if (norm.state !== "blocked") continue;
+    const addr = String(a.address || "");
+    if (addr && openQs.some((q) => String(q.text || "").includes(addr))) {
+      coveredTerminals.add(addr);
+      continue;
+    }
+    const label = a.name || a.template || a.agent || "agent";
+    const detail = norm.msg || blockedDetails[addr] || "";
+    const text = detail ? `${label} (${detail})` : `${label} needs input`;
+    items.push({ tag: `hc:${addr || label}`, text, kind: "hc-blocked" });
+    if (addr) coveredTerminals.add(addr);
+  }
+
+  for (const l of allLanes) {
+    if (!l || l.status !== "blocked") continue;
+    const laneKey = `${l.fleetId}:${l.id}`;
+    if (coveredLaneKeys.has(laneKey)) continue;
+    if (l.terminal && coveredTerminals.has(String(l.terminal))) continue;
+    const text = [l.title, l.note].filter(Boolean).join(" — ") || "blocked";
+    items.push({ tag: laneKey, text, kind: "lane-blocked" });
+    coveredLaneKeys.add(laneKey);
+  }
+
+  return items;
 }
 
 function getOpenPRs(fleets) {
@@ -260,17 +329,25 @@ function renderLines(width) {
   const queued = allLanes.filter((l) => l.status === "queued").length;
   const done = allLanes.filter((l) => l.status === "done").length;
 
+  const needsYou = collectNeedsYouItems({
+    openQs,
+    allLanes,
+    hcAgents,
+    blockedDetails: hcSnap.blockedDetails || {},
+  });
+
   const lines = [];
   lines.push(`${BOLD}${WHITE}♦ MULTI-FLEET${R} ${CYAN}${fleets.length} fleet(s)${R}   ${active > 0 ? `${GREEN}● ${active} active${R}` : `${DIM}○ idle${R}`} · ${YELLOW}${queued} queued${R} · ${CYAN}${done} done${R}`);
   if (quotaStr) lines.push(`${DIM}quota: ${quotaStr}${R}`);
   lines.push("");
 
-  lines.push(rule("NEEDS YOU", width, `${openQs.length} open · ${answered} answered`));
-  if (openQs.length === 0) {
+  lines.push(rule("NEEDS YOU", width, `${needsYou.length} open · ${answered} answered`));
+  if (needsYou.length === 0) {
     lines.push(`  ${GREEN}✓ Nothing needs you${R}`);
   } else {
-    for (const q of openQs.slice(0, 6)) {
-      lines.push(`  ${RED}!${R} ${BOLD}[${q.fleetId}:${q.id || "q"}]${R} ${trunc(String(q.text || ""), width - 16)}`);
+    for (const item of needsYou.slice(0, 8)) {
+      const avail = Math.max(12, width - item.tag.length - 7);
+      lines.push(`  ${RED}!${R} ${BOLD}[${item.tag}]${R} ${trunc(item.text, avail)}`);
     }
   }
   lines.push("");
@@ -311,7 +388,7 @@ function renderLines(width) {
     for (const a of hcAgents.slice(0, 10)) {
       const label = a.name || a.template || a.agent || "agent";
       const where = a.where || path.basename(a.cwd || "");
-      const st = a.status || (a.state === "live" ? "running" : "done");
+      const st = normalizeHcStatus(a.status).state || (a.state === "live" ? "running" : "done");
       lines.push(`  ${BOLD}${CYAN}${a.address}${R} ${trunc(String(label), 18)} ${statusBadge(st)} ${DIM}${trunc(where, Math.max(8, width - 42))}${R}`);
     }
   }
@@ -350,39 +427,46 @@ function draw() {
   process.stdout.write("\x1b[2J\x1b[H" + visible.join("\n"));
 }
 
-if (ONCE) {
+function runCli() {
+  if (ONCE) {
+    draw();
+    process.exit(0);
+  }
+
+  process.stdout.write("\x1b[?1049h\x1b[?25l");
+  if (process.stdin.isTTY) {
+    process.stdin.setRawMode(true);
+    process.stdin.resume();
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (key) => {
+      if (key === "q" || key === "\u0003") cleanup();
+      else if (key === "r") {
+        prCache.at = 0;
+        hcCache.at = 0;
+        draw();
+      } else if (key === "j" || key === "\x1b[B") {
+        scrollOffset += 1;
+        draw();
+      } else if (key === "k" || key === "\x1b[A") {
+        scrollOffset = Math.max(0, scrollOffset - 1);
+        draw();
+      }
+    });
+  }
+
+  function cleanup() {
+    process.stdout.write("\x1b[?25h\x1b[?1049l");
+    process.exit(0);
+  }
+
+  process.on("SIGINT", cleanup);
+  process.on("SIGTERM", cleanup);
+  process.stdout.on("resize", draw);
+
   draw();
-  process.exit(0);
+  setInterval(draw, 2000);
 }
 
-process.stdout.write("\x1b[?1049h\x1b[?25l");
-if (process.stdin.isTTY) {
-  process.stdin.setRawMode(true);
-  process.stdin.resume();
-  process.stdin.setEncoding("utf8");
-  process.stdin.on("data", (key) => {
-    if (key === "q" || key === "\u0003") cleanup();
-    else if (key === "r") {
-      prCache.at = 0;
-      draw();
-    } else if (key === "j" || key === "\x1b[B") {
-      scrollOffset += 1;
-      draw();
-    } else if (key === "k" || key === "\x1b[A") {
-      scrollOffset = Math.max(0, scrollOffset - 1);
-      draw();
-    }
-  });
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  runCli();
 }
-
-function cleanup() {
-  process.stdout.write("\x1b[?25h\x1b[?1049l");
-  process.exit(0);
-}
-
-process.on("SIGINT", cleanup);
-process.on("SIGTERM", cleanup);
-process.stdout.on("resize", draw);
-
-draw();
-setInterval(draw, 2000);

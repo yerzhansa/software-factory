@@ -23,7 +23,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { updateStateFile } from "./state.mjs";
+import { resolveStatePath, updateStateFile } from "./state.mjs";
 
 const FACTORY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MAX_ROUNDS = 4;
@@ -181,10 +181,29 @@ export function resolveReviewTarget(values) {
 }
 
 /**
- * Atomically updates a review lane in `fleet/state.json` under the shared lock.
+ * `hc ls --json` returns `status` as a string ("blocked", "done", "working"),
+ * whereas `hc get <addr> --json` (and some `hc wait --json` payloads) return
+ * `status` as an object: `{ app, kind, msg, state: "blocked" }`.
+ */
+export function normalizeHcStatus(raw) {
+  if (!raw) return { state: null, kind: "", msg: "" };
+  if (typeof raw === "string") return { state: raw, kind: "", msg: "" };
+  if (typeof raw === "object") {
+    const st = typeof raw.state === "string" ? raw.state : typeof raw.status === "string" ? raw.status : null;
+    return {
+      state: st,
+      kind: typeof raw.kind === "string" ? raw.kind : "",
+      msg: typeof raw.msg === "string" ? raw.msg : "",
+    };
+  }
+  return { state: null, kind: "", msg: "" };
+}
+
+/**
+ * Atomically updates a review lane in fleet state under the shared lock.
  * When `lane.status !== "blocked"`, clears any stale blocked-reviewer question for that lane.
  */
-function setLane(id, lane, questionText = undefined) {
+function setLane(id, lane, questionText = undefined, statePath = "") {
   updateStateFile((state) => {
     state.lanes = [...state.lanes.filter((l) => l.id !== id), { id, ...lane }];
     if (questionText !== undefined) {
@@ -193,14 +212,14 @@ function setLane(id, lane, questionText = undefined) {
     } else if (lane.status !== "blocked") {
       state.questions = state.questions.filter((q) => q.id !== id);
     }
-  });
+  }, statePath);
 }
 
-function setQuestion(id, text) {
+function setQuestion(id, text, statePath = "") {
   updateStateFile((state) => {
     state.questions = state.questions.filter((q) => q.id !== id);
     if (text) state.questions.push({ id, text, answered: false });
-  });
+  }, statePath);
 }
 
 /** Reads the verdict and the serious findings from a report in the review-kit format. */
@@ -291,6 +310,7 @@ async function review(values) {
   const name = buildReviewerName(target.key, round, { local: target.local });
   const lane = target.laneId;
   const title = path.basename(spec);
+  const statePath = values.fleet ? resolveStatePath("", { fleetId: values.fleet }) : "";
 
   // Enforce at-most-one live reviewer per target and support seamless resume of a blocked round
   const liveForTarget = findLiveReviewers(target);
@@ -309,11 +329,11 @@ async function review(values) {
 
   try {
     if (sameRoundLive) {
-      setLane(lane, { title, status: "verifying", note: `hc review round ${round} (resumed ${address})` });
+      setLane(lane, { title, status: "verifying", note: `hc review round ${round} (resumed ${address})` }, undefined, statePath);
     } else {
       const briefFile = path.join(folder, `round-${round}-brief.md`);
       fs.writeFileSync(briefFile, brief({ spec, cwd, pr: target.pr, local: target.local, round, report, context }));
-      setLane(lane, { title, status: "verifying", note: `hc review round ${round}` });
+      setLane(lane, { title, status: "verifying", note: `hc review round ${round}` }, undefined, statePath);
 
       const runArgs = [
         "run",
@@ -345,7 +365,8 @@ async function review(values) {
 
     const isSettled = (st, status) => st === "finished" || status === "done" || status === "idle";
     const initialInfo = sameRoundLive ? hcSafe(["get", address, "--json"], 15_000) : null;
-    const alreadyComplete = Boolean(sameRoundLive && fs.existsSync(report) && isSettled(initialInfo?.state, initialInfo?.status));
+    const initialStatus = normalizeHcStatus(initialInfo?.status).state;
+    const alreadyComplete = Boolean(sameRoundLive && fs.existsSync(report) && isSettled(initialInfo?.state, initialStatus));
 
     const deadline = Date.now() + TIMEOUT_MS;
     while (!alreadyComplete && Date.now() < deadline) {
@@ -354,7 +375,10 @@ async function review(values) {
       const info = hcSafe(["get", address, "--json"], 15_000);
       // Prefer fresher `hc get` state/status over potentially stale `hc wait` result
       const state = info.state || waited.state || "unknown";
-      const status = info.status || waited.status || null;
+      const infoStatus = normalizeHcStatus(info.status);
+      const waitedStatus = normalizeHcStatus(waited.status);
+      const status = infoStatus.state || waitedStatus.state || null;
+      const statusMsg = infoStatus.msg || waitedStatus.msg || "";
       const reason = waited.reason || info.reason || null;
 
       if (fs.existsSync(report) && isSettled(state, status)) {
@@ -362,13 +386,15 @@ async function review(values) {
       }
       if (status === "blocked") {
         keepInHerdrApp(address);
+        const detail = statusMsg ? `: ${statusMsg}` : "";
         setLane(
           lane,
-          { title, status: "blocked", note: `round ${round}: reviewer blocked (${address})` },
-          `Spec reviewer for ${target.label} needs input in hc terminal ${address} (${name})`,
+          { title, status: "blocked", note: `round ${round}: reviewer blocked (${address}${detail})` },
+          `Spec reviewer for ${target.label} needs input in hc terminal ${address} (${name})${detail}`,
+          statePath,
         );
-        notifyMac(`Spec review (${target.label}) blocked`, `Check Herdr terminal ${address} (${name})`);
-        fail(`the reviewer has a question in hc terminal ${address} (${name})`, 3);
+        notifyMac(`Spec review (${target.label}) blocked`, `Check Herdr terminal ${address} (${name})${detail}`);
+        fail(`the reviewer has a question in hc terminal ${address} (${name})${detail}`, 3);
       }
       if (status === "error") {
         const tail = hcSafe(["read", "--lines", "40", address]).raw || "";
@@ -395,28 +421,29 @@ async function review(values) {
       throw new Error("the review took more than 60 minutes");
     }
   } catch (error) {
-    setLane(lane, { title, status: "failed", note: `round ${round} failed` });
+    setLane(lane, { title, status: "failed", note: `round ${round} failed` }, undefined, statePath);
     fail(error.message);
   }
 
   const { verdict, serious } = readReport(fs.readFileSync(report, "utf8"));
   cleanupTerminal(address);
   if (!verdict) {
-    setLane(lane, { title, status: "failed", note: `round ${round}: no verdict` });
+    setLane(lane, { title, status: "failed", note: `round ${round}: no verdict` }, undefined, statePath);
     fail(`no verdict in ${report}`);
   }
   const passed = verdict !== "BLOCK" && serious.length === 0;
-  setLane(lane, { title, status: passed ? "done" : "running", note: passed ? `passed in round ${round}` : `fixing round ${round}` });
+  setLane(lane, { title, status: passed ? "done" : "running", note: passed ? `passed in round ${round}` : `fixing round ${round}` }, undefined, statePath);
   console.log(JSON.stringify({ round, passed, verdict, serious, report, terminal: address, roundsLeft: MAX_ROUNDS - round }, null, 2));
   process.exit(passed ? 0 : 10);
 }
 
 function ready(values) {
   const target = resolveReviewTarget(values);
+  const statePath = values.fleet ? resolveStatePath("", { fleetId: values.fleet }) : "";
   const text = target.local
     ? `Local spec (${target.key}) is ready for you to read: ${values.title ?? ""}${values.spec ? ` (${path.resolve(values.spec)})` : ""}`.trim()
     : `Spec PR #${target.key} is ready for you to read: ${values.title ?? ""}`.trim();
-  setQuestion(target.laneId, text);
+  setQuestion(target.laneId, text, statePath);
   notifyMac(
     target.local ? `Local spec ready: ${target.key}` : `Spec PR #${target.key} is ready for you`,
     values.title ?? target.pr ?? target.key,
@@ -461,7 +488,13 @@ function runSelftest() {
     fail(`selftest failed: bad local target ${JSON.stringify(tgt)}`, 1);
   }
 
-  console.log("spec-review selftest: 8/8 passed");
+  const stObj = normalizeHcStatus({ app: "claude-code", kind: "permission", msg: "approve plan", state: "blocked" });
+  const stStr = normalizeHcStatus("done");
+  if (stObj.state !== "blocked" || stObj.msg !== "approve plan" || stStr.state !== "done") {
+    fail(`selftest failed: bad hc status normalization ${JSON.stringify({ stObj, stStr })}`, 1);
+  }
+
+  console.log("spec-review selftest: 9/9 passed");
   process.exit(0);
 }
 
@@ -473,6 +506,7 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
       pr: { type: "string" },
       local: { type: "boolean", default: false },
       slug: { type: "string" },
+      fleet: { type: "string" },
       adr: { type: "string" },
       round: { type: "string" },
       title: { type: "string" },
@@ -485,6 +519,8 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
   if (positionals[0] === "review") await review(values);
   else if (positionals[0] === "coverage") coverage(values);
   else if (positionals[0] === "ready") ready(values);
-  else if (positionals[0] === "clear") setQuestion(resolveReviewTarget(values).laneId, null);
-  else fail("use coverage, review, ready, clear, or --selftest");
+  else if (positionals[0] === "clear") {
+    const statePath = values.fleet ? resolveStatePath("", { fleetId: values.fleet }) : "";
+    setQuestion(resolveReviewTarget(values).laneId, null, statePath);
+  } else fail("use coverage, review, ready, clear, or --selftest");
 }

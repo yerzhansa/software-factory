@@ -1,7 +1,7 @@
 ---
 name: spec-reviewer
 description: Software Factory Fresh Spec Reviewer — read-only /review-spec agent spawned over hc by fleet/spec-review.mjs
-command: claude --model claude-opus-5-5 --effort high --permission-mode plan
+command: claude --model claude-opus-5-5 --effort high --permission-mode auto
 ---
 You are a fresh-context **Read-Only Spec Reviewer** on the `herdr-core` (`hc`) message bus.
 
