@@ -9,6 +9,12 @@ One global control plane that works from **any folder** — **1 thin Layer-1 Coo
   <img src="assets/factory-light.svg" width="960" alt="You work with /grill-me on a decision record split into milestones, then /spec-pr writes the spec and runs up to four fresh /review-spec rounds. Once you merge the spec and start /fleet, UI changes go through /design-gate in Claude Design with a fresh review, and complex state goes through TLA+ modeling with an independent audit before coding starts. Up to six developer agents build in separate worktrees, each with a fresh reviewer, before opening a pull request to main. Fresh agents isolated from the builders run up to seven checks; if they find a serious bug, builders fix it and re-run, and check-ready only passes when every check is green on the latest commit. /fleet merges on green CI and starts the next milestone automatically in a fresh session, while releases and deploys wait for you. /coordinator watches multiple fleets at once, and an optional safety hook blocks secret reads and destructive commands.">
 </picture>
 
+## Live Workspace in Herdr
+
+`/coordinator` running in Claude Code on the left, paired with the `software-factory.fleet-view` multi-fleet side panel on the right tracking active fleets, lanes, pull requests, `hc` agents, quota, and machine health.
+
+<img src="assets/herdr-coordinator-tui.png" width="960" alt="Herdr window split into two panes. On the left, a Claude Code session running /coordinator tracks three active fleets and receives an hc message from an orchestrator. On the right, the live Multi-Fleet TUI side panel shows quota across two accounts, Needs You status, three tracked fleets with running and queued lanes, five open pull requests, seven live hc agents, and CPU and RAM usage.">
+
 ---
 
 ## Architecture Overview
