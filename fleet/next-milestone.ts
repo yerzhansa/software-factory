@@ -30,7 +30,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { decodeHcLsFor, decodeHcRunResult, decodeOr, parseHcOutput, type HcRunResult, type HcTerminalView } from "./hc-contract.ts";
+import { decodeHcLsFor, parseHcOutput, readHcLaunch, type HcTerminalView } from "./hc-contract.ts";
 import { resolveStatePath, updateStateFile, withFileLock, type Lane } from "./state.ts";
 import {
   USER_WORKSPACES_PATH,
@@ -513,14 +513,16 @@ async function main(): Promise<void> {
       };
     }
 
-    const launched: HcRunResult = decodeOr(hcRun(hcArgs), decodeHcRunResult, {});
+    // Reads only hc's address and first_message.sent/reason: drift in any other field (such as `name`)
+    // never hides a failed delivery, so the --keep terminal is always cleaned up (NoOrphanedKeepTerminal).
+    const launched = readHcLaunch(hcRun(hcArgs));
     const address = launched.address || agentName;
-    if (launched.first_message && launched.first_message.sent === false) {
+    if (launched.undelivered) {
       cleanupTerminal(address);
       return {
         ok: false,
         code: 2,
-        message: `hc launched ${address} (${agentName}) but failed to deliver prompt (${launched.first_message.reason || "unknown"}); cleaned up terminal`,
+        message: `hc launched ${address} (${agentName}) but failed to deliver prompt (${launched.undelivered.reason ?? "unknown"}); cleaned up terminal`,
       };
     }
     return { ok: true, address };

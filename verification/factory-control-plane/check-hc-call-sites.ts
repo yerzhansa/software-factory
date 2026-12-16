@@ -127,10 +127,14 @@ function checkGovernor(check: CheckFn): void {
       }
     }
     // Controls: readable live workers at the cap still pause the newest fleet lane, as before, also next to a bad entry.
+    // The last one differs from the old code: there `String(t.template)` threw on the bad entry, the whole count
+    // fell to 0, and nothing paused. Now the two readable workers are counted and reach the cap, so it pauses.
+    const crashedOld = { address: "term-w9", name: "demo-lane-9", agent: "claude", state: "live", template: { toString: 1 } };
     for (const [label, cap, ls] of [
       ["one readable live worker", "1", VALID_STRING],
       ["two readable live workers", "2", reply(worker(1), worker(2))],
       ["two readable live workers and a bad finished entry", "2", finishedBad],
+      ["two readable live workers and a bad entry the old count crashed on", "2", reply(worker(1), worker(2), crashedOld)],
     ] as [string, string, string][]) {
       const { rep, run } = enforce(ls, { FLEET_MAX_LANES: cap });
       if (rep?.lanesCritical !== true || rep?.action !== "docker_pause:fleet-lane-demo" || !run.dockerCalls.includes("pause fleet-lane-demo")) {

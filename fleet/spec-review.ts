@@ -24,15 +24,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
-  decodeHcGet,
+  decodeHcFields,
   decodeHcLsFor,
-  decodeHcRunResult,
-  decodeHcWait,
   decodeOr,
   isRecord,
   normalizeHcStatus,
-  type HcRawStatus,
-  type HcRunResult,
+  readHcLaunch,
+  type HcReplyFields,
   type HcTerminalView,
 } from "./hc-contract.ts";
 import { resolveStatePath, updateStateFile, type Lane, type StatePath } from "./state.ts";
@@ -68,8 +66,12 @@ export type ReviewTarget = {
 
 export type ReportSummary = { verdict: string | null; serious: { id: string; severity: string }[] };
 
-/** The fields of an `hc get` / `hc wait` payload the review loop reads; {} when hc failed or broke the contract. */
-type HcProgress = { state?: string | null; status?: HcRawStatus; reason?: string | null };
+/** The `hc get` / `hc wait` fields the wait loop reads: state and reason (compared with strings) and status (normalizeHcStatus). */
+const PROGRESS_READS = ["state", "status", "reason"] as const;
+/** The `hc get` fields a resumed round reads to see whether it is already complete. */
+const RESUME_READS = ["state", "status"] as const;
+/** Those fields of one reply, as hc sent them; {} when hc failed or the reply was not an object. */
+type HcProgress = HcReplyFields<(typeof PROGRESS_READS)[number]>;
 const NO_PROGRESS: HcProgress = {};
 
 /** What child_process attaches to the error of a failed execFileSync. */
@@ -422,18 +424,19 @@ async function review(values: SpecReviewValues): Promise<never> {
       if (values.machine) runArgs.push("--on", values.machine);
       runArgs.push("spec-reviewer", `/review-spec Read and follow the complete instructions in ${briefFile}`);
 
-      const launched: HcRunResult = decodeOr(hc(runArgs, 120_000), decodeHcRunResult, {});
+      // Reads only hc's address and first_message.sent/reason: drift in any other field never hides a failed delivery.
+      const launched = readHcLaunch(hc(runArgs, 120_000));
       address = launched.address || name;
-      if (launched.first_message && launched.first_message.sent === false) {
-        const reason = launched.first_message.reason || "task not delivered";
+      if (launched.undelivered) {
+        const reason = launched.undelivered.reason ?? "task not delivered";
         const screen = hcText(hcSafe(["read", "--lines", "40", address]));
         cleanupTerminal(address);
         throw new Error(`hc did not deliver review prompt to ${address} (${reason})${screen ? `\n${screen}` : ""}`);
       }
     }
 
-    const isSettled = (st: string | null | undefined, status: string | null) => st === "finished" || status === "done" || status === "idle";
-    const initialInfo: HcProgress | null = sameRoundLive ? decodeOr(hcSafe(["get", address, "--json"], 15_000), decodeHcGet, NO_PROGRESS) : null;
+    const isSettled = (st: unknown, status: string | null) => st === "finished" || status === "done" || status === "idle";
+    const initialInfo: HcProgress | null = sameRoundLive ? decodeOr(hcSafe(["get", address, "--json"], 15_000), decodeHcFields(RESUME_READS), NO_PROGRESS) : null;
     const initialStatus = normalizeHcStatus(initialInfo?.status).state;
     const alreadyComplete = Boolean(sameRoundLive && fs.existsSync(report) && isSettled(initialInfo?.state, initialStatus));
 
@@ -442,10 +445,10 @@ async function review(values: SpecReviewValues): Promise<never> {
       const remainingSec = Math.max(10, Math.min(WAIT_SLICE_SEC, Math.ceil((deadline - Date.now()) / 1000)));
       const waited: HcProgress = decodeOr(
         hcSafe(["wait", "--json", "--timeout", String(remainingSec), address], (remainingSec + 30) * 1000),
-        decodeHcWait,
+        decodeHcFields(PROGRESS_READS),
         NO_PROGRESS,
       );
-      const info: HcProgress = decodeOr(hcSafe(["get", address, "--json"], 15_000), decodeHcGet, NO_PROGRESS);
+      const info: HcProgress = decodeOr(hcSafe(["get", address, "--json"], 15_000), decodeHcFields(PROGRESS_READS), NO_PROGRESS);
       // Prefer fresher `hc get` state/status over potentially stale `hc wait` result
       const state = info.state || waited.state || "unknown";
       const infoStatus = normalizeHcStatus(info.status);

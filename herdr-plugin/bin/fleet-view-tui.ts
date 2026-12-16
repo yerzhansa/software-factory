@@ -16,15 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  decodeHcGet,
-  decodeHcLsFor,
-  normalizeHcStatus,
-  parseHcJson,
-  type HcMachine,
-  type HcTerminal,
-  type HcTerminalView,
-} from "../../fleet/hc-contract.ts";
+import { decodeHcFields, decodeHcLsFor, normalizeHcStatus, parseHcJson, type HcMachine, type HcTerminalView } from "../../fleet/hc-contract.ts";
 import { formatQuotaSummary, readClaudeQuota } from "../../fleet/quota.ts";
 import { registryWorkspaces } from "../../fleet/resolve-workspace.ts";
 import {
@@ -188,7 +180,8 @@ function fetchBlockedDetail(address: string): string {
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
     if (!out) return "";
-    const parsed = parseHcJson(out, decodeHcGet);
+    // Reads only `status` (for its msg): drift in any other field, or no address or state, changes nothing.
+    const parsed = parseHcJson(out, decodeHcFields(["status"]));
     return normalizeHcStatus(parsed?.status).msg || "";
   } catch {
     return "";
@@ -242,7 +235,7 @@ export function collectNeedsYouItems({
 }: {
   openQs?: NeedsYouQuestion[];
   allLanes?: NeedsYouLane[];
-  hcAgents?: HcTerminal[];
+  hcAgents?: TuiTerminal[];
   blockedDetails?: Record<string, string>;
 } = {}): NeedsYouItem[] {
   const items: NeedsYouItem[] = [];

@@ -2,31 +2,38 @@
  * Runtime contract for the `hc` (herdr-core) JSON this factory reads.
  *
  * TypeScript cannot type `JSON.parse()`, so every `hc ... --json` payload goes
- * through one of these decoders before the code reads a field:
+ * through a decoder before the code reads a field. There are two layers.
+ *
+ * 1. The strict decoders state the whole contract this factory knows, and the
+ *    fixtures in verification/factory-control-plane/fixtures/hc/ test them:
  *
  *   - `hc ls --json`          -> decodeHcLs        `{ terminals: [...], machines?: [...] }`
- *                                decodeHcLsFor     the same, checked per call site (see below)
  *   - `hc get <t> --json`     -> decodeHcGet       one terminal, with `address` and `state`
  *   - `hc wait --json ...`    -> decodeHcWait      `{ state?, status?, reason? }`
  *   - `hc run --bg --json`    -> decodeHcRunResult `{ address?, first_message?: { sent, reason? } }`
  *
+ *    They allow unknown extra fields (hc adds fields over time), and `null` counts
+ *    as an absent optional field. A strict decoder never throws and never copies:
+ *    it returns the same object, typed, or `{ ok: false, error }`.
+ *
+ * 2. The call sites do NOT use the strict decoders. Each one reads a reply
+ *    through a per-site reader that names only the fields that site reads, so
+ *    drift in a field it never reads changes nothing:
+ *
+ *   - `hc ls`        -> decodeHcLsFor   each entry is checked on the site's fields; the
+ *                                       site decides what an entry with a broken read
+ *                                       field means (the governor counts it as a live
+ *                                       lane, the duplicate guard and reconcile stop,
+ *                                       spec-review and the TUI skip it)
+ *   - `hc get`/`wait`-> decodeHcFields  copies the site's fields, each kept `unknown`
+ *   - `hc run`       -> readHcLaunch    hc's address, and whether hc failed to deliver
+ *                                       the first message
+ *
  * `status` comes in two shapes: `hc ls` gives a string ("blocked", "done",
  * "working"); `hc get` (and some `hc wait` payloads) give an object
- * `{ app, kind, msg, state }`. Both are accepted; `normalizeHcStatus` turns
- * either into `{ state, kind, msg }`.
- *
- * The decoders check only the fields this factory reads (types list a few more,
- * such as `turn`, for documentation; those are not checked). Unknown extra
- * fields are allowed (hc adds fields over time). `null` counts as an absent optional
- * field. A decoder never throws and never copies: on success it returns the
- * same object it was given, typed; on a contract violation it returns
- * `{ ok: false, error }` and each call site keeps its old parse-error fallback.
- *
- * The `hc ls` call sites use decodeHcLsFor, not decodeHcLs: each one names the
- * terminal fields it reads, so drift in a field it never reads changes nothing,
- * and it decides what an entry with a broken read field means (the governor
- * counts it as a live lane, the duplicate guard and reconcile stop, spec-review
- * and the TUI skip it).
+ * `{ app, kind, msg, state }`. `normalizeHcStatus` turns either (or any other
+ * value) into `{ state, kind, msg }`. Every call site reads `status` only through
+ * it, so the per-site readers never reject a reply or an entry because of `status`.
  */
 
 export type Decoded<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -211,8 +218,13 @@ export type HcTerminalField = Exclude<keyof typeof TERMINAL_FIELDS, "labels">;
 /** What one call site reads from an `hc ls` entry: some terminal fields, and some label keys. */
 export type HcTerminalReads<K extends HcTerminalField, L extends string> = { fields: readonly K[]; labels?: readonly L[] };
 
-/** An `hc ls` entry with only the fields one call site reads checked. Its other fields can hold anything, so they are not typed. */
-export type HcTerminalView<K extends HcTerminalField, L extends string> = Pick<HcTerminal, K> & {
+/**
+ * An `hc ls` entry with only the fields one call site reads checked. Its other fields can hold anything, so
+ * they are not typed. `status` stays `unknown`: it is read only through normalizeHcStatus, which takes any value.
+ */
+export type HcTerminalView<K extends HcTerminalField, L extends string> = {
+  [P in K]?: P extends "status" ? unknown : HcTerminal[P];
+} & {
   labels?: Partial<Record<L, string>> | null;
 };
 
@@ -230,6 +242,7 @@ export function decodeHcTerminalFields<K extends HcTerminalField, L extends stri
 ): Decoded<HcTerminalView<K, L>> {
   if (!isRecord(value)) return fail(`${where} must be an object, got ${describe(value)}`);
   for (const key of reads.fields) {
+    if (key === "status") continue; // read only through normalizeHcStatus, which takes any value (see HcTerminalView)
     const err = checkField(value[key], TERMINAL_FIELDS[key], `${where}.${key}`);
     if (err) return fail(err);
   }
@@ -252,7 +265,8 @@ export function decodeHcTerminalFields<K extends HcTerminalField, L extends stri
  *   - Each entry is checked only on the fields that call site reads, so a new or
  *     changed field it never reads (for example `where` as an object) changes
  *     nothing. An entry that breaks a field it does read goes to `bad`; the call
- *     site decides what that means (count it, skip it, or refuse).
+ *     site decides what that means (count it, skip it, or refuse). `status` is
+ *     never checked (see HcTerminalView).
  *   - `null` entries are skipped, as every call site skipped them before (`!t`).
  *   - `machines` entries are decoded one by one; each bad one (or a non-array
  *     `machines`) adds 1 to `badMachines`.
@@ -313,6 +327,56 @@ export function decodeHcRunResult(value: unknown): Decoded<HcRunResult> {
     if (reasonErr) return fail(reasonErr);
   }
   return { ok: true, value: value as HcRunResult };
+}
+
+/** The fields one call site reads from a one-object `hc` reply (`hc get`, `hc wait`), each kept as hc sent it. */
+export type HcReplyFields<K extends string> = Partial<Record<K, unknown>>;
+
+/**
+ * A decoder for a one-object `hc` reply (`hc get`, `hc wait`) as ONE call site reads it: `keys` are the
+ * fields that site reads.
+ *   - The reply must be an object. Otherwise `{ ok: false }`, and the site keeps its whole-reply fallback.
+ *   - Only the named fields are copied, and each stays `unknown`. The sites compare them with strings
+ *     (`state === "finished"`, `reason === "timeout"`) or pass them to normalizeHcStatus, and both take any
+ *     value. So a field the site never names can hold anything, and a read field of another type gives the
+ *     same decision as the untyped code did.
+ */
+export function decodeHcFields<K extends string>(keys: readonly K[]): (value: unknown) => Decoded<HcReplyFields<K>> {
+  return (value) => {
+    if (!isRecord(value)) return fail(`hc reply must be an object, got ${describe(value)}`);
+    const picked: HcReplyFields<K> = {};
+    for (const key of keys) if (Object.hasOwn(value, key)) picked[key] = value[key];
+    return { ok: true, value: picked };
+  };
+}
+
+/** `hc run --bg --json` as a launcher reads it (see readHcLaunch). */
+export type HcLaunch = {
+  /** hc's terminal address; null when hc gave none or not a string (the launcher then uses its `--name`). */
+  address: string | null;
+  /** Set when hc launched the terminal but did not deliver the first message. */
+  undelivered: {
+    /** hc's reason as text (any truthy value, shown as a template string shows it); null when it gave none. */
+    reason: string | null;
+  } | null;
+};
+
+/**
+ * `hc run --bg --json` as both launchers (next-milestone, spec-review) read it. Only `address` and
+ * `first_message` are read; `name` and any new field can hold anything.
+ *   - `undelivered` is set exactly when `first_message` is an object whose `sent` is `false`, whatever the
+ *     other fields hold: the old `first_message && first_message.sent === false`.
+ *   - A reply that is not an object (empty, not JSON, `null`) reads as delivered with no address, as an
+ *     empty or non-JSON reply always did.
+ */
+export function readHcLaunch(value: unknown): HcLaunch {
+  const none: HcReplyFields<"address" | "first_message"> = {};
+  const reply = decodeOr(value, decodeHcFields(["address", "first_message"]), none);
+  const fm = reply.first_message;
+  return {
+    address: typeof reply.address === "string" && reply.address ? reply.address : null,
+    undelivered: isRecord(fm) && fm.sent === false ? { reason: fm.reason ? String(fm.reason) : null } : null,
+  };
 }
 
 /** Parses raw `hc` stdout and decodes it, saying why when it cannot (empty, not JSON, or a contract violation). */

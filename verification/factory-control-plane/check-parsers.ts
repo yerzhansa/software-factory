@@ -17,6 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  decodeHcFields,
   decodeHcGet,
   decodeHcLs,
   decodeHcLsFor,
@@ -24,6 +25,7 @@ import {
   decodeHcWait,
   isRecord,
   parseHcJson,
+  readHcLaunch,
   type Decoded,
 } from "../../fleet/hc-contract.ts";
 import { buildAgentName, slugify } from "../../fleet/next-milestone.ts";
@@ -597,6 +599,43 @@ check("HcLsForChecksOnlyReadFields", () => {
     const n = strict.ok ? strict.value.terminals.length : -1;
     if (summary(f.value, ALL) !== `${n} ok, bad [], badMachines 0`) return `${f.file}: decodeHcLsFor disagrees with decodeHcLs: ${summary(f.value, ALL)}`;
   }
+  return null;
+});
+
+// 14c. The hc run / get / wait readers: readHcLaunch gives the old launch decision and message text for any
+//      reply, and decodeHcFields copies only the named fields of an object reply.
+check("HcReplyReadersMatchOldReads", () => {
+  // The old code: `launched.address || name`, `fm && fm.sent === false`, and `${fm.reason || "unknown"}`.
+  const old = (reply: unknown) => {
+    const r = reply as { address?: unknown; first_message?: { sent?: unknown; reason?: unknown } } | undefined;
+    const fm = r?.first_message;
+    return { address: r?.address || "NAME", undelivered: Boolean(fm && fm.sent === false), text: fm ? `${fm.reason || "unknown"}` : "" };
+  };
+  const reasons: unknown[] = ["pane busy", "", 0, false, null, undefined, 5, true, [], ["a", "b"], { code: "busy" }];
+  const replies: unknown[] = [
+    ...hcFixtures().filter((f) => f.decoder === "hc-run").map((f) => f.value),
+    ...reasons.map((reason) => ({ address: "term-x1", name: 5, first_message: { sent: false, reason } })),
+    { address: "term-x1", first_message: { sent: "no" } },
+    { address: "term-x1", first_message: "sent" },
+    { address: "", first_message: { sent: true } },
+    { first_message: { sent: false } },
+    {},
+    { raw: "not json" },
+  ];
+  for (const reply of replies) {
+    const got = readHcLaunch(reply);
+    const want = old(reply);
+    const text = got.undelivered ? (got.undelivered.reason ?? "unknown") : "";
+    if ((got.address || "NAME") !== want.address || Boolean(got.undelivered) !== want.undelivered || (want.undelivered && text !== want.text)) {
+      return `readHcLaunch(${JSON.stringify(reply)}) = ${JSON.stringify(got)}, the old code read ${JSON.stringify(want)}`;
+    }
+  }
+  // A non-string address is not used (the launcher falls back to its --name; the old code passed it on).
+  if (readHcLaunch({ address: 5 }).address !== null) return "readHcLaunch kept a numeric address";
+  const read = decodeHcFields(["state", "status", "reason"]);
+  const drift = read(fixture("hc-wait.invalid.timeout-unread-drift.json").value);
+  if (!drift.ok || JSON.stringify(drift.value) !== '{"state":"live","reason":"timeout"}') return `decodeHcFields kept other fields: ${JSON.stringify(drift)}`;
+  for (const value of [null, [], "live", 5]) if (read(value).ok) return `decodeHcFields accepted ${JSON.stringify(value)}`;
   return null;
 });
 
