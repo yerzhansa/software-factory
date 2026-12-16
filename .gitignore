@@ -7,3 +7,6 @@ fleet/.launch.lock
 fleet/reviews/
 # Active feature pointer (local runtime)
 .specify/feature.json
+# TypeScript tooling (devDependencies only) and local git worktrees
+node_modules/
+.worktrees/
