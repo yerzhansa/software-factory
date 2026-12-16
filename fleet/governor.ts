@@ -71,9 +71,10 @@ const GOVERNOR_READS = { fields: ["state", "address", "template", "parent", "nam
  *     shape): an error, which makes the governor fail closed (CRITICAL);
  *   - otherwise each entry is checked only on the fields counted below. An entry
  *     that breaks one of them counts as one live agent (fail closed), so a bad
- *     entry never lowers the count.
+ *     entry never lowers the count. `readable` is the count without bad entries:
+ *     only it can pause a running lane.
  */
-function getLiveHcAgentCount(): { count: number; error: string | null } {
+function getLiveHcAgentCount(): { count: number; readable: number; error: string | null } {
   let raw: string;
   try {
     raw = execFileSync("hc", ["ls", "--json"], {
@@ -82,27 +83,25 @@ function getLiveHcAgentCount(): { count: number; error: string | null } {
       timeout: 5_000,
     });
   } catch {
-    return { count: 0, error: null };
+    return { count: 0, readable: 0, error: null };
   }
   const ls = parseHcOutput(raw, (value) => decodeHcLsFor(value, GOVERNOR_READS));
-  if (!ls.ok) return { count: 0, error: `hc ls --json contract violation: ${ls.error}` };
+  if (!ls.ok) return { count: 0, readable: 0, error: `hc ls --json contract violation: ${ls.error}` };
   const selfId = process.env.HC_TERMINAL_ID || "";
-  return {
-    count: ls.value.bad.length + ls.value.terminals.filter((t) => {
-      if (!t || t.state === "finished") return false;
-      if (selfId && t.address === selfId) return false;
-      if (NON_WORKER_TEMPLATES.has(String(t.template || "").toLowerCase())) return false;
-      if (t.labels?.role === "coordinator" || t.labels?.role === "orchestrator") return false;
-      const isWorker =
-        Boolean(t.parent) ||
-        Boolean(t.labels?.lane) ||
-        Boolean(t.labels?.role) ||
-        Boolean(t.template) ||
-        (Boolean(t.name) && AGENT_BINARIES.has(String(t.agent || "").toLowerCase()));
-      return isWorker;
-    }).length,
-    error: null,
-  };
+  const readable = ls.value.terminals.filter((t) => {
+    if (!t || t.state === "finished") return false;
+    if (selfId && t.address === selfId) return false;
+    if (NON_WORKER_TEMPLATES.has(String(t.template || "").toLowerCase())) return false;
+    if (t.labels?.role === "coordinator" || t.labels?.role === "orchestrator") return false;
+    const isWorker =
+      Boolean(t.parent) ||
+      Boolean(t.labels?.lane) ||
+      Boolean(t.labels?.role) ||
+      Boolean(t.template) ||
+      (Boolean(t.name) && AGENT_BINARIES.has(String(t.agent || "").toLowerCase()));
+    return isWorker;
+  }).length;
+  return { count: ls.value.bad.length + readable, readable, error: null };
 }
 
 function pauseNewestFleetContainer(): string | null {
@@ -123,7 +122,7 @@ function pauseNewestFleetContainer(): string | null {
 
 const ramUsedPct = getRamUsedPct();
 const diskFreeGB = getDiskFreeGB(targetCwd);
-const { count: liveAgents, error: hcError } = getLiveHcAgentCount();
+const { count: liveAgents, readable: readableAgents, error: hcError } = getLiveHcAgentCount();
 const maxConcurrentLanes = Number(process.env.FLEET_MAX_LANES || config.limits.maxConcurrentLanes || 6);
 
 const ramCritical = ramUsedPct >= config.limits.ramMaxUsedPct;
@@ -132,8 +131,9 @@ const lanesCritical = liveAgents >= maxConcurrentLanes;
 // Fail closed: an unusable hc ls reply must not read as "no lanes running".
 const hcCritical = hcError !== null;
 const critical = ramCritical || diskCritical || lanesCritical || hcCritical;
-// Only real pressure pauses a running lane (--enforce). An unreadable hc ls only blocks new lanes.
-const pauseWorthy = ramCritical || diskCritical || lanesCritical;
+// Only real pressure pauses a running lane (--enforce): RAM, disk, or the readable lanes at the cap, as before.
+// An unusable hc ls reply, or unreadable entries in it, only block new lanes.
+const pauseWorthy = ramCritical || diskCritical || readableAgents >= maxConcurrentLanes;
 
 let action = "none";
 let pausedContainer: string | null = null;
