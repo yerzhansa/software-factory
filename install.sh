@@ -48,8 +48,9 @@ run_check() {
   echo "Required tools:"
 
   # Node >= 22.18 runs the .ts files directly (built-in type stripping, no build step).
+  # 23.0-23.5 pass the version floor but strip types only with a flag, so also ask Node itself.
   if command -v node >/dev/null 2>&1; then
-    local nver nmajor nminor
+    local nver nmajor nminor nts
     nver="$(node -v 2>/dev/null || echo v0.0.0)"
     nmajor="${nver#v}"
     nminor="${nmajor#*.}"
@@ -57,10 +58,13 @@ run_check() {
     nminor="${nminor%%.*}"
     case "$nmajor" in ''|*[!0-9]*) nmajor=0 ;; esac
     case "$nminor" in ''|*[!0-9]*) nminor=0 ;; esac
-    if [ "$nmajor" -gt 22 ] || { [ "$nmajor" -eq 22 ] && [ "$nminor" -ge 18 ]; }; then
-      ok "node $nver"
-    else
+    nts="$(node -p 'process.features.typescript' 2>/dev/null || echo false)"
+    if ! { [ "$nmajor" -gt 22 ] || { [ "$nmajor" -eq 22 ] && [ "$nminor" -ge 18 ]; }; }; then
       miss "node $nver found (need Node.js >= 22.18)"
+    elif [ "$nts" != "strip" ] && [ "$nts" != "transform" ]; then
+      miss "node $nver cannot run .ts by default (need Node.js >= 22.18 with type stripping)"
+    else
+      ok "node $nver"
     fi
   else
     miss "node not found (install Node.js >= 22.18)"
