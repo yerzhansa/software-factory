@@ -402,8 +402,10 @@ check("NeedsYouSurfacesBlockedHcAndLanesWithoutDupes", () => {
   return null;
 });
 
-// 11. NonEmpty guard: an empty-string state path is rejected, never resolved to some other fleet file.
-//     (Before the TypeScript migration, "" silently fell back to resolveStatePath(); see PR body.)
+// 11. NonEmpty guard: a state path that is not a non-empty string ("", false, 0) is rejected, never resolved to
+//     some other fleet file. (Before the TypeScript migration, every falsy path silently fell back to
+//     resolveStatePath(); see PR body §5 #1.) resolveStatePath ignores an explicit path that is not a non-empty
+//     string (before, it returned any truthy value, such as 5 or true).
 check("UpdateStateFileRejectsEmptyStatePath", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "state-empty-path-"));
   const tmpFile = path.join(tmpDir, "fleet.json");
@@ -411,20 +413,29 @@ check("UpdateStateFileRejectsEmptyStatePath", () => {
   // Any fallback would land in this temp file, never in the real ~/.fleet.
   process.env.FLEET_STATE_FILE = tmpFile;
   try {
-    let mutatorRan = false;
-    let threw: unknown = null;
-    try {
-      // The cast is the point: a JS caller (or a shim importer) can still pass "" at run time.
-      updateStateFile(() => {
-        mutatorRan = true;
-      }, "" as StatePath);
-    } catch (err) {
-      threw = err;
+    for (const bad of ["", false, 0]) {
+      const shown = JSON.stringify(bad);
+      fs.rmSync(tmpFile, { force: true });
+      let mutatorRan = false;
+      let threw: unknown = null;
+      try {
+        // The cast is the point: a JS caller (or a shim importer) can still pass these at run time.
+        updateStateFile(() => {
+          mutatorRan = true;
+        }, bad as unknown as StatePath);
+      } catch (err) {
+        threw = err;
+      }
+      const msg = threw instanceof Error ? threw.message : String(threw);
+      if (!threw) return `updateStateFile(..., ${shown}) was not rejected${fs.existsSync(tmpFile) ? " (it wrote the fallback state file)" : ""}`;
+      if (!(threw instanceof TypeError) || !/non-empty/i.test(msg)) return `updateStateFile(..., ${shown}) threw an unexpected error: ${msg}`;
+      if (mutatorRan || fs.existsSync(tmpFile)) return `updateStateFile(..., ${shown}) ran the mutator or wrote ${tmpFile}`;
     }
-    const msg = threw instanceof Error ? threw.message : String(threw);
-    if (!threw) return `updateStateFile(..., "") was not rejected${fs.existsSync(tmpFile) ? " (it wrote the fallback state file)" : ""}`;
-    if (!/non-empty/i.test(msg)) return `updateStateFile(..., "") threw an unexpected error: ${msg}`;
-    if (mutatorRan || fs.existsSync(tmpFile)) return `updateStateFile(..., "") ran the mutator or wrote ${tmpFile}`;
+    // An explicit path that is not a string is ignored: the FLEET_STATE_FILE fallback, not the value itself.
+    for (const bad of [5, true]) {
+      const resolved: unknown = resolveStatePath(bad as unknown as string);
+      if (resolved !== tmpFile) return `resolveStatePath(${JSON.stringify(bad)}) => ${JSON.stringify(resolved)}, want the FLEET_STATE_FILE fallback`;
+    }
     // The CLI resolution path never produces "": empty --fleet, FLEET_ID and FLEET_STATE_FILE all fall through.
     process.env.FLEET_STATE_FILE = "";
     process.env.FLEET_ID = "";
@@ -440,7 +451,7 @@ check("UpdateStateFileRejectsEmptyStatePath", () => {
   }
 });
 
-// 11b. Only "" is rejected: a null state path (an untyped JS caller) falls back like undefined, as before.
+// 11b. A null state path (an untyped JS caller) falls back like undefined, as before (""/false/0 throw: check 11).
 check("NullStatePathFallsBackAsBefore", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "state-null-path-"));
   const tmpFile = path.join(tmpDir, "fleet.json");
