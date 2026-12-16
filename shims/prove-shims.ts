@@ -95,7 +95,9 @@ function childEnv(dirs: CaseDirs): NodeJS.ProcessEnv {
     PATH: `${path.dirname(NODE)}:/usr/bin:/bin`,
     NO_COLOR: "1",
   };
-  for (const k of ["HC_TERMINAL_ID", "FLEET_STATE_FILE", "FLEET_ID", "FLEET_GUARD_LIBRARY_ONLY", "FORCE_COLOR"]) delete env[k];
+  for (const k of ["HC_TERMINAL_ID", "FLEET_STATE_FILE", "FLEET_ID", "FLEET_GUARD_LIBRARY_ONLY", "FORCE_COLOR", "PLAYWRIGHT_DIR", "FLEET_MAX_LANES"]) {
+    delete env[k];
+  }
   return env;
 }
 

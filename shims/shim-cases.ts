@@ -59,6 +59,26 @@ const BLOCKED_PRE_TOOL = JSON.stringify({
   tool_input: { command: ["git", "push", `--${"force"}`, "origin", "main"].join(" ") },
 });
 
+const SYNTHETIC_QUOTA = JSON.stringify({
+  samples: [
+    { org: "00000000-0000-4000-8000-00000000000a", t: 1700000000, u: { fh: 0.42, sd: 0.17 } },
+    { org: "00000000-0000-4000-8000-00000000000b", t: 1700000100, u: { fh: 12, sd: 64 } },
+  ],
+});
+
+const SYNTHETIC_FLEET = JSON.stringify({
+  fleetId: "demo-fleet",
+  kind: "code",
+  milestone: "M1: Demo",
+  lanes: [
+    { id: "lane-a", title: "Demo lane", status: "running", note: "building", terminal: "term-a1" },
+    { id: "lane-b", title: "Blocked lane", status: "blocked", note: "needs a decision" },
+  ],
+  questions: [{ id: "q1", text: "Pick a database?", answered: false }],
+  gates: {},
+  crons: [],
+});
+
 export const SHIM_CASES: ShimSpec[] = [
   {
     shim: "fleet/resolve-workspace.mjs",
@@ -79,6 +99,10 @@ export const SHIM_CASES: ShimSpec[] = [
           { args: ["--fleet", "demo-fleet", "set-gate", "--gate", "static-and-lint-checks", "--status", "pass", "--sha", "0123abcd"] },
           { args: ["--fleet", "demo-fleet", "show"] },
           { args: ["--fleet", "demo-fleet", "check-ready", "--sha", "0123abcd"] },
+          // No hc on PATH: reconcile must leave the lanes alone.
+          { args: ["--fleet", "demo-fleet", "reconcile"] },
+          // An empty --fleet never resolves to an empty state path.
+          { args: ["--fleet=", "show"] },
         ],
         expect: /\S/,
         mask: [ISO_TIME, /"updatedAt": \d+/g],
@@ -92,6 +116,12 @@ export const SHIM_CASES: ShimSpec[] = [
     cases: [
       { steps: [{ args: ["--short"] }], expect: /no quota history/ },
       { steps: [{ args: [] }], expect: /"accounts"/ },
+      {
+        setup: (d) => writeFixture(d.home, "Library/Application Support/Claude/plan-usage-history.json", SYNTHETIC_QUOTA),
+        steps: [{ args: ["--short"] }, { args: [] }],
+        expect: /"fiveHourPct": 42/,
+        mask: [/"sampledAgo": "[^"]*"/g],
+      },
     ],
   },
   {
@@ -120,17 +150,51 @@ export const SHIM_CASES: ShimSpec[] = [
     cases: [
       { steps: [{ args: ["--selftest"] }], expect: /spec-review selftest: \d+\/\d+ passed/, viaSymlink: true },
       { steps: [{ args: ["no-such-command"] }], expect: /use coverage, review, ready, clear, or --selftest/ },
+      {
+        setup: (d) => {
+          writeFixture(d.work, "adr.md", "- **D-001** choice\n- **B1** rule\n- **B2** other\n");
+          writeFixture(d.work, "feature/spec.md", "Covers D-001 and B1.\n");
+        },
+        steps: [{ args: ["coverage", "--adr", "{work}/adr.md", "--spec", "{work}/feature"] }],
+        expect: /"missing": \[\s*"B2"\s*\]/,
+        expectStatus: 10,
+      },
     ],
   },
   {
     shim: "fleet/next-milestone.mjs",
     importable: true,
-    cases: [{ steps: [{ args: ["--selftest"] }], expect: /next-milestone selftest: \d+\/\d+ passed/, viaSymlink: true }],
+    cases: [
+      { steps: [{ args: ["--selftest"] }], expect: /next-milestone selftest: \d+\/\d+ passed/, viaSymlink: true },
+      {
+        setup: (d) => writeFixture(d.work, "spec.md", "# Demo spec\n"),
+        steps: [{ args: ["--milestone", "M9: Demo", "--spec", "spec.md", "--cwd", "{work}", "--skip-governor", "--dry-run"] }],
+        expect: /"dryRun": true/,
+        // The agent name ends in a time-based suffix.
+        mask: [/fleet-m9-demo-[a-z0-9]{4}/g],
+        viaSymlink: true,
+      },
+      {
+        setup: (d) => writeFixture(d.work, "adr.md", "# Demo ADR\n"),
+        steps: [{ args: ["--milestone", "M9: Demo", "--adr", "adr.md", "--cwd", "{work}", "--skip-governor", "--dry-run"] }],
+        expect: /gitAllowed: false/,
+        expectStatus: 2,
+      },
+    ],
   },
   {
     shim: "herdr-plugin/bin/fleet-view-tui.mjs",
     importable: true,
-    cases: [],
+    cases: [
+      {
+        setup: (d) => writeFixture(d.home, ".fleet/fleets/demo-fleet.json", SYNTHETIC_FLEET),
+        steps: [{ args: ["--once"] }],
+        expect: /Pick a database\?/,
+        // Live machine readings (CPU, RAM, disk, process count) and the age line.
+        mask: [/^.*(?:MACHINE|CPU |RAM |agent processes:|updated \d).*$/gm],
+        viaSymlink: true,
+      },
+    ],
   },
   view("StateStore"),
   view("MultiFleetStore"),
@@ -141,17 +205,25 @@ export const SHIM_CASES: ShimSpec[] = [
   {
     shim: "verification/factory-control-plane/check-parsers.mjs",
     importable: false,
-    cases: [{ steps: [{ args: ["--json"] }], expect: /"passed"/ }],
+    cases: [
+      { steps: [{ args: [] }], expect: /PROVED \(in grammar\)\] HcJsonContractFixtures/, expectStatus: 0 },
+      { steps: [{ args: ["--json"] }], expect: /"passed"/, expectStatus: 0 },
+    ],
   },
   {
     shim: "verification/factory-control-plane/verify.mjs",
     importable: false,
-    cases: [{ steps: [{ args: ["--parsers-only"] }], expect: /\S/ }],
+    cases: [{ steps: [{ args: ["--parsers-only"] }], expect: /RESULT: ALL CHECKS PROVED/, expectStatus: 0 }],
   },
   {
     shim: ".claude/skills/design-diff/scripts/capture-playwright.mjs",
     importable: false,
-    cases: [{ steps: [{ args: ["--help"] }], expect: /\S/ }],
+    cases: [
+      { steps: [{ args: ["--help"] }], expect: /Usage: capture-playwright/, expectStatus: 0 },
+      { steps: [{ args: ["capture", "--target", "board.html"] }], expect: /--out <dir> is required/, expectStatus: 2 },
+      // No Playwright next to the temp cwd: the loader error, exit 1.
+      { steps: [{ args: ["capture", "--target", "board.html", "--out", "{work}/out"] }], expect: /Could not resolve `playwright`/, expectStatus: 1 },
+    ],
   },
   {
     shim: ".claude/hooks/secret-and-safety-guard.mjs",
