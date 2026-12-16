@@ -93,21 +93,49 @@ function checkGovernor(check: CheckFn): void {
   });
 
   check("GovernorEnforceNeverPausesForHc", () => {
+    const enforce = (ls: string, env: Record<string, string> = {}) => {
+      const run = gov({ ls, docker: true, env }, "--enforce");
+      return { run, rep: jsonReport(run), paused: run.dockerCalls.some((c) => c.startsWith("pause")) };
+    };
+    // RAM or disk pressure on this host would be a real reason to pause; then a no-pause case cannot be judged.
+    const hostPressure = (rep: Record<string, unknown> | null) => rep?.ramCritical === true || rep?.diskCritical === true;
     // An unusable hc ls blocks new lanes, but never freezes a running one: no `docker pause`.
     for (const [label, ls] of UNUSABLE_LS) {
-      const run = gov({ ls, docker: true }, "--enforce");
-      const rep = jsonReport(run);
-      // RAM or disk pressure on this host would be a real reason to pause; then this case cannot be judged.
-      if (rep?.ramCritical === true || rep?.diskCritical === true) continue;
-      if (run.status !== 1 || rep?.hcCritical !== true || rep?.action !== "block_new_lanes" || run.dockerCalls.some((c) => c.startsWith("pause"))) {
+      const { run, rep, paused } = enforce(ls);
+      if (hostPressure(rep)) continue;
+      if (run.status !== 1 || rep?.hcCritical !== true || rep?.action !== "block_new_lanes" || paused) {
         return `--enforce with ${label} hc ls output: exit ${run.status}, action ${String(rep?.action)}, docker calls ${JSON.stringify(run.dockerCalls)}`;
       }
     }
-    // Control: a real lane-count breach still pauses the newest fleet lane, as before.
-    const breach = gov({ ls: VALID_STRING, docker: true, env: { FLEET_MAX_LANES: "1" } }, "--enforce");
-    const rep = jsonReport(breach);
-    if (rep?.lanesCritical !== true || rep?.action !== "docker_pause:fleet-lane-demo" || !breach.dockerCalls.includes("pause fleet-lane-demo")) {
-      return `--enforce over the lane cap did not pause: action ${String(rep?.action)}, docker calls ${JSON.stringify(breach.dockerCalls)}`;
+    // Unreadable entries count toward admission (at the cap: CRITICAL, exit 1, block_new_lanes), never toward a pause.
+    // The first four are entries the old code did not count at all; the last is a live worker it counted (and paused on).
+    const worker = (n: number) => ({ address: `term-w${n}`, name: `demo-lane-${n}`, agent: "claude", state: "live", status: "working", parent: "term-o1", template: "developer" });
+    const reply = (...terminals: unknown[]) => JSON.stringify({ terminals });
+    const finishedBad = reply(worker(1), worker(2), { address: 17, name: "demo-lane-9", agent: "claude", state: "finished", status: "done", template: "developer" });
+    const badAtCap: [string, string, string, Record<string, string>][] = [
+      ["a finished entry with a numeric address", "3", finishedBad, {}],
+      ["an orchestrator with a numeric name", "2", reply(worker(1), { address: "term-o1", name: 5, agent: "claude", state: "live", template: "orchestrator", labels: { role: "orchestrator" } }), {}],
+      ["the caller's own entry with a numeric template", "1", reply({ address: "term-a1", name: "demo-self", agent: "claude", state: "live", template: 7 }), { HC_TERMINAL_ID: "term-a1" }],
+      ["falsy entries (0, false, \"\")", "2", reply(0, false, "", null, worker(1)), {}],
+      ["a live worker with a numeric address", "3", ONE_BAD_ENTRY, {}],
+    ];
+    for (const [label, cap, ls, env] of badAtCap) {
+      const { run, rep, paused } = enforce(ls, { FLEET_MAX_LANES: cap, ...env });
+      if (hostPressure(rep)) continue;
+      if (run.status !== 1 || rep?.lanesCritical !== true || rep?.status !== "CRITICAL_PRESSURE" || rep?.action !== "block_new_lanes" || paused) {
+        return `--enforce with ${label} at FLEET_MAX_LANES=${cap}: exit ${run.status}, action ${String(rep?.action)}, docker calls ${JSON.stringify(run.dockerCalls)}`;
+      }
+    }
+    // Controls: readable live workers at the cap still pause the newest fleet lane, as before, also next to a bad entry.
+    for (const [label, cap, ls] of [
+      ["one readable live worker", "1", VALID_STRING],
+      ["two readable live workers", "2", reply(worker(1), worker(2))],
+      ["two readable live workers and a bad finished entry", "2", finishedBad],
+    ] as [string, string, string][]) {
+      const { rep, run } = enforce(ls, { FLEET_MAX_LANES: cap });
+      if (rep?.lanesCritical !== true || rep?.action !== "docker_pause:fleet-lane-demo" || !run.dockerCalls.includes("pause fleet-lane-demo")) {
+        return `--enforce with ${label} at FLEET_MAX_LANES=${cap} did not pause: action ${String(rep?.action)}, docker calls ${JSON.stringify(run.dockerCalls)}`;
+      }
     }
     return null;
   });
