@@ -64,6 +64,9 @@ function checkGovernor(check: CheckFn): void {
     if (mixed?.liveAgents !== 3 || mixed?.hcCritical !== false) {
       return `governor did not count the unreadable entry as a live agent: ${JSON.stringify(mixed)}`;
     }
+    // Counted even when it may not be a live worker (here `finished`): fail closed. The old code counted 0 here.
+    const finished = jsonReport(gov({ ls: JSON.stringify({ terminals: [{ address: 17, name: "demo-lane-9", state: "finished", template: "developer" }] }) }));
+    if (finished?.liveAgents !== 1) return `governor did not count an unreadable finished entry as a live agent: ${JSON.stringify(finished)}`;
     // At the lane cap, both give CRITICAL and exit 1, as before: the bad entry, and drift in fields the governor
     // never reads (`where` as an object, `cwd` as a number, a status object with an array msg, a numeric label).
     // The drift fixture has 3 live workers plus an orchestrator and a finished lane, which are not counted.
