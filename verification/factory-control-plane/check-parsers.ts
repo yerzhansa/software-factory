@@ -573,9 +573,9 @@ check("HcLsForChecksOnlyReadFields", () => {
     return res.ok ? `${res.value.terminals.length} ok, bad [${res.value.bad.map((b) => b.index).join(",")}], badMachines ${res.value.badMachines}` : "rejected";
   };
   const cases: [string, unknown, Parameters<typeof decodeHcLsFor>[1], string][] = [
-    ["drift, reads state/address/name", fixture("hc-ls.invalid.unread-field-drift.json").value, { fields: ["state", "address", "name"] }, "3 ok, bad [], badMachines 0"],
-    ["drift, reads where", fixture("hc-ls.invalid.unread-field-drift.json").value, { fields: ["where"] }, "1 ok, bad [0,2], badMachines 0"],
-    ["drift, reads label round", fixture("hc-ls.invalid.unread-field-drift.json").value, { fields: [], labels: ["round"] }, "1 ok, bad [0,2], badMachines 0"],
+    ["drift, reads state/address/name", fixture("hc-ls.invalid.unread-field-drift.json").value, { fields: ["state", "address", "name"] }, "5 ok, bad [], badMachines 0"],
+    ["drift, reads where", fixture("hc-ls.invalid.unread-field-drift.json").value, { fields: ["where"] }, "2 ok, bad [0,2,3], badMachines 0"],
+    ["drift, reads label round", fixture("hc-ls.invalid.unread-field-drift.json").value, { fields: [], labels: ["round"] }, "2 ok, bad [0,2,3], badMachines 0"],
     ["one bad entry, reads address", fixture("hc-ls.invalid.one-bad-entry.json").value, { fields: ["address"] }, "2 ok, bad [2], badMachines 0"],
     ["one bad entry, reads name only", fixture("hc-ls.invalid.one-bad-entry.json").value, { fields: ["name"] }, "3 ok, bad [], badMachines 0"],
     ["machines not an array", fixture("hc-ls.invalid.machines-not-array.json").value, ALL, "0 ok, bad [], badMachines 1"],

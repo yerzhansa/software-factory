@@ -66,6 +66,7 @@ function checkGovernor(check: CheckFn): void {
     }
     // At the lane cap, both give CRITICAL and exit 1, as before: the bad entry, and drift in fields the governor
     // never reads (`where` as an object, `cwd` as a number, a status object with an array msg, a numeric label).
+    // The drift fixture has 3 live workers plus an orchestrator and a finished lane, which are not counted.
     for (const [label, ls] of [["one bad entry", ONE_BAD_ENTRY], ["unread-field drift", UNREAD_DRIFT]] as [string, string][]) {
       const run = gov({ ls, env: { FLEET_MAX_LANES: "3" } });
       const rep = jsonReport(run);
