@@ -15,7 +15,9 @@
  */
 import { isRecord } from "../../fleet/hc-contract.ts";
 import { findLiveReviewers, resolveReviewTarget } from "../../fleet/spec-review.ts";
-import { runWithFakeHc, type FakeHcOptions, type FakeHcRun } from "./fake-hc.ts";
+import fs from "node:fs";
+import path from "node:path";
+import { FACTORY, runWithFakeHc, type FakeHcOptions, type FakeHcRun } from "./fake-hc.ts";
 import { fixture } from "./hc-fixtures.ts";
 
 export type CheckFn = (name: string, fn: () => string | null) => void;
@@ -93,16 +95,20 @@ function checkGovernor(check: CheckFn): void {
   });
 
   check("GovernorEnforceNeverPausesForHc", () => {
+    // RAM or disk pressure on this host is a real reason to pause. So the governor runs from a temp copy whose
+    // governor.json limits no host can reach, and every no-pause case is judged on any host.
+    const config: unknown = JSON.parse(fs.readFileSync(path.join(FACTORY, "fleet/governor.json"), "utf8"));
+    if (!isRecord(config) || !isRecord(config.limits)) return "fleet/governor.json has no limits object";
+    const noHostLimits = JSON.stringify({ ...config, limits: { ...config.limits, ramMaxUsedPct: 101, diskMinFreeGB: 0 } });
     const enforce = (ls: string, env: Record<string, string> = {}) => {
-      const run = gov({ ls, docker: true, env }, "--enforce");
+      const run = gov({ ls, docker: true, env, isolate: true, factoryFiles: { "fleet/governor.json": noHostLimits } }, "--enforce");
       return { run, rep: jsonReport(run), paused: run.dockerCalls.some((c) => c.startsWith("pause")) };
     };
-    // RAM or disk pressure on this host would be a real reason to pause; then a no-pause case cannot be judged.
-    const hostPressure = (rep: Record<string, unknown> | null) => rep?.ramCritical === true || rep?.diskCritical === true;
+    const hostPressure = (rep: Record<string, unknown> | null) => rep?.ramCritical !== false || rep?.diskCritical !== false;
     // An unusable hc ls blocks new lanes, but never freezes a running one: no `docker pause`.
     for (const [label, ls] of UNUSABLE_LS) {
       const { run, rep, paused } = enforce(ls);
-      if (hostPressure(rep)) continue;
+      if (hostPressure(rep)) return `--enforce with ${label} hc ls output: host RAM or disk limits still apply: ${JSON.stringify(rep)}`;
       if (run.status !== 1 || rep?.hcCritical !== true || rep?.action !== "block_new_lanes" || paused) {
         return `--enforce with ${label} hc ls output: exit ${run.status}, action ${String(rep?.action)}, docker calls ${JSON.stringify(run.dockerCalls)}`;
       }
@@ -121,7 +127,7 @@ function checkGovernor(check: CheckFn): void {
     ];
     for (const [label, cap, ls, env] of badAtCap) {
       const { run, rep, paused } = enforce(ls, { FLEET_MAX_LANES: cap, ...env });
-      if (hostPressure(rep)) continue;
+      if (hostPressure(rep)) return `--enforce with ${label}: host RAM or disk limits still apply: ${JSON.stringify(rep)}`;
       if (run.status !== 1 || rep?.lanesCritical !== true || rep?.status !== "CRITICAL_PRESSURE" || rep?.action !== "block_new_lanes" || paused) {
         return `--enforce with ${label} at FLEET_MAX_LANES=${cap}: exit ${run.status}, action ${String(rep?.action)}, docker calls ${JSON.stringify(run.dockerCalls)}`;
       }
