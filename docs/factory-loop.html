@@ -281,11 +281,11 @@ flowchart TD
     MTABLE --> SPECPR
     ADR --> SPECPR
 
-    SPECPR["2. /spec-pr (Milestone M1 ONLY)<br/>speckit-specify + humanizer + ste-lint.py<br/>coverage check + Draft Spec PR"]:::cache --> SPECREV["3. fleet/spec-review.mjs (hc)<br/>hc run --bg spec-reviewer + reactive hc wait<br/>Fresh reviewer per round · P0/P1 only · max 4"]:::fresh
+    SPECPR["2. /spec-pr (Milestone M1 ONLY)<br/>speckit-specify + humanizer + ste-lint.py<br/>coverage check + Draft Spec PR"]:::cache --> SPECREV["3. fleet/spec-review.ts (hc)<br/>hc run --bg spec-reviewer + reactive hc wait<br/>Fresh reviewer per round · P0/P1 only · max 4"]:::fresh
     SPECREV -->|"P0/P1 found"| SPECPR
     SPECREV -->|"PASS + macOS Ping"| HGATE1(["HUMAN GATE 1<br/>Skim behaviors + Mermaid<br/>Merge Spec PR to main"]):::human
 
-    HGATE1 --> FLEET["4. /fleet Orchestrator (Herdr.app pane, $HC_TERMINAL_ID)<br/>hc run --bg · hc wait --children · hc send<br/>governor.mjs --check · fleet-view-tui shows live HC AGENTS"]:::fresh
+    HGATE1 --> FLEET["4. /fleet Orchestrator (Herdr.app pane, $HC_TERMINAL_ID)<br/>hc run --bg · hc wait --children · hc send<br/>governor.ts --check · fleet-view-tui shows live HC AGENTS"]:::fresh
 
     FLEET --> DGATE["5a. If ui_change: /design-gate (hc developer + reviewer)<br/>Native CLI Artifact tool -> claude.ai/artifact/...<br/>Fresh Design Review ≤ 2 rounds · Chrome board gallery"]:::fresh
     FLEET --> ARCH["5b. If stateful_arch: Arch + Fast Modular TLC (hc tester)<br/>Split by subsystem: ≤ 12 vars, ≤ 10M states, ≤ 5 min<br/>Optional --on remote-host offload"]:::fresh
@@ -310,12 +310,12 @@ flowchart TD
     RELCHECK --> HGATE2(["HUMAN GATE 2<br/>Approve Umbrella PR -> main<br/>& Release M1"]):::human
 
     HGATE2 --> NEXT{"Next Milestone<br/>M2 exists?"}:::auto
-    NEXT -->|"Yes (Automatic)"| AUTO["9. fleet/next-milestone.mjs (hc)<br/>hc run --bg --outlive-parent --no-parent orchestrator/spec-author<br/>herdr-app do terminal.keep -> visible tab for M2"]:::auto
+    NEXT -->|"Yes (Automatic)"| AUTO["9. fleet/next-milestone.ts (hc)<br/>hc run --bg --outlive-parent --no-parent orchestrator/spec-author<br/>herdr-app do terminal.keep -> visible tab for M2"]:::auto
     AUTO -->|"M2 has merged spec"| FLEET
     AUTO -->|"M2 needs Spec PR"| SPECPR
     NEXT -->|"No"| DONE(["Done + Clean Worktrees"]):::human
 
-    GUARD["GLOBAL GUARDRAIL (~/.claude/settings.json)<br/>secret-and-safety-guard.mjs (0 LLM cost, every hc worker & repo)<br/>Blocks: rm -rf unsafe/worktrees · DROP TABLE · git reset --hard ·<br/>git add -f docs/ · gh pr merge --admin · unset mock servers · secrets"]:::guard
+    GUARD["GLOBAL GUARDRAIL (~/.claude/settings.json)<br/>secret-and-safety-guard.ts (0 LLM cost, every hc worker & repo)<br/>Blocks: rm -rf unsafe/worktrees · DROP TABLE · git reset --hard ·<br/>git add -f docs/ · gh pr merge --admin · unset mock servers · secrets"]:::guard
     GUARD -.->|"Enforced on every tool call"| FLEET
 
     classDef human fill:#451a03,stroke:#fbbf24,stroke-width:2px,color:#fef3c7
@@ -437,7 +437,7 @@ flowchart LR
               <tr>
                 <td>Milestones (<code>M1</code> → <code>M2</code>)</td>
                 <td><span class="badge fresh">Always Fresh (hc)</span></td>
-                <td>Auto-launched by <code>fleet/next-milestone.mjs</code> as an independent <code>--outlive-parent</code> <code>hc</code> tab in <code>Herdr.app</code>.</td>
+                <td>Auto-launched by <code>fleet/next-milestone.ts</code> as an independent <code>--outlive-parent</code> <code>hc</code> tab in <code>Herdr.app</code>.</td>
               </tr>
               <tr>
                 <td>Distinct Build Parts (<code>A</code>, <code>B</code>, <code>F</code>…)</td>
@@ -467,7 +467,7 @@ flowchart LR
             </thead>
             <tbody>
               <tr>
-                <td><strong>GitHub CI Protection</strong><br/><code>secret-and-safety-guard.mjs</code></td>
+                <td><strong>GitHub CI Protection</strong><br/><code>secret-and-safety-guard.ts</code></td>
                 <td>Blocks <code>gh pr merge --admin</code>, branch-protection/ruleset API edits, and <code>gh repo delete/archive</code> for agents — keeping manual terminal control intact.</td>
               </tr>
               <tr>
@@ -484,7 +484,7 @@ flowchart LR
               </tr>
               <tr>
                 <td><strong>Resource &amp; Review Gates</strong></td>
-                <td><code>governor.mjs --check</code> before heavy waves (max 2 concurrent heavy test/TLC runs), per-lane log folders, strict <code>P0/P1</code>-only merge on <code>PASS</code>, live Herdr PR panel via <code>fleet/state.mjs</code>.</td>
+                <td><code>governor.ts --check</code> before heavy waves (max 2 concurrent heavy test/TLC runs), per-lane log folders, strict <code>P0/P1</code>-only merge on <code>PASS</code>, live Herdr PR panel via <code>fleet/state.ts</code>.</td>
               </tr>
             </tbody>
           </table>

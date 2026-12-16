@@ -1,20 +1,20 @@
 ---- MODULE MilestoneHandoff ----
-\* Models fleet/next-milestone.mjs (lines 79-96, 152-171, 250-260, 355-395) and
-\* fleet/governor.mjs (lines 53-112) + fleet/governor.json (line 10).
+\* Models fleet/next-milestone.ts (matchWorkspaceByPath, findExistingLiveMilestoneTerminal, main) and
+\* fleet/governor.ts (getLiveHcAgentCount + its critical check) + fleet/governor.json (limits.maxConcurrentLanes).
 \*
 \* Exact code mapping:
-\*   - matchWorkspaceByPath() + ws?.gitAllowed === false: next-milestone.mjs:79-96, 255-260
+\*   - matchWorkspaceByPath() + ws?.gitAllowed === false: next-milestone.ts matchWorkspaceByPath + main() spec-pr check
 \*     (blocks spec-pr on gitAllowed:false folders for BOTH --workspace AND --cwd only)
-\*   - withFileLock(LAUNCH_LOCK, ...): next-milestone.mjs:355-389 serializes:
-\*       1) checkGovernorResult() -> governor.mjs:53-112 (checks RAM, disk, AND liveAgents < maxConcurrentLanes)
-\*       2) findExistingLiveMilestoneTerminal(slug): next-milestone.mjs:152-171 (blocks duplicate milestone launch)
+\*   - withFileLock(LAUNCH_LOCK, ...) in next-milestone.ts main() serializes:
+\*       1) checkGovernorResult() -> governor.ts --check (checks RAM, disk, AND liveAgents < maxConcurrentLanes)
+\*       2) findExistingLiveMilestoneTerminal(slug) (blocks duplicate milestone launch)
 \*       3) hcRun(["run", "--bg", "--outlive-parent", "--no-parent", "--keep", ...])
-\*       4) first_message.sent === false -> cleanupTerminal(address) + exit 2: next-milestone.mjs:375-382
+\*       4) first_message.sent === false -> cleanupTerminal(address) + exit 2 (main(), inside the launch lock)
 
 EXTENDS FiniteSets, Naturals
 
 Invocations == {1, 2}
-MaxLanes == 1  \* Bound representing governor.json:10 maxConcurrentLanes full at 1 live lane
+MaxLanes == 1  \* Bound representing governor.json limits.maxConcurrentLanes full at 1 live lane
 
 VARIABLES
   wsMode,      \* "code" | "personal_named" | "personal_cwd_only"
@@ -39,14 +39,14 @@ CanStart(i) ==
   /\ (wsMode = "code" \/ i = 1)
   /\ (i = 1 \/ pc[1] /= "idle")
 
-\* fleet/next-milestone.mjs:79-96, 255-260 — blocks spec-pr on gitAllowed:false for BOTH --workspace and --cwd
+\* fleet/next-milestone.ts matchWorkspaceByPath + main() spec-pr check — blocks spec-pr on gitAllowed:false for BOTH --workspace and --cwd
 WorkspaceGuardBlocks(i) ==
   /\ CanStart(i)
   /\ wsMode \in {"personal_named", "personal_cwd_only"}
   /\ pc' = [pc EXCEPT ![i] = "blocked_ws"]
   /\ UNCHANGED <<wsMode, launchLock, term, govChecked>>
 
-\* fleet/next-milestone.mjs:355-360 -> governor.mjs:53-112 — rejects on RAM/disk pressure OR liveAgents >= maxConcurrentLanes
+\* fleet/next-milestone.ts checkGovernorResult() -> governor.ts --check — rejects on RAM/disk pressure, liveAgents >= maxConcurrentLanes, or an unusable hc ls reply
 GovernorRejects(i) ==
   /\ CanStart(i)
   /\ wsMode = "code"
@@ -54,7 +54,7 @@ GovernorRejects(i) ==
   /\ pc' = [pc EXCEPT ![i] = "rejected"]
   /\ UNCHANGED <<wsMode, launchLock, term, govChecked>>
 
-\* fleet/next-milestone.mjs:355-360 -> governor.mjs:53-112 — acquires .launch.lock and passes only when LiveCount < MaxLanes
+\* fleet/next-milestone.ts checkGovernorResult() -> governor.ts --check — acquires .launch.lock and passes only when LiveCount < MaxLanes
 GovernorPasses(i) ==
   /\ CanStart(i)
   /\ wsMode = "code"
@@ -65,7 +65,7 @@ GovernorPasses(i) ==
   /\ govChecked' = [govChecked EXCEPT ![i] = TRUE]
   /\ UNCHANGED <<wsMode, term>>
 
-\* fleet/next-milestone.mjs:152-171, 362-369 — rejects if another live terminal already owns this milestone
+\* fleet/next-milestone.ts findExistingLiveMilestoneTerminal() in main() — rejects if another live terminal already owns this milestone
 DuplicateGuardRejects(i) ==
   /\ pc[i] = "gov_ok"
   /\ launchLock = i
@@ -74,7 +74,7 @@ DuplicateGuardRejects(i) ==
   /\ pc' = [pc EXCEPT ![i] = "rejected"]
   /\ UNCHANGED <<wsMode, term, govChecked>>
 
-\* fleet/next-milestone.mjs:371-384 — hc run --outlive-parent --keep succeeds & delivers prompt, releases .launch.lock
+\* fleet/next-milestone.ts main() launch — hc run --outlive-parent --keep succeeds & delivers prompt, releases .launch.lock
 HcLaunchDelivered(i) ==
   /\ pc[i] = "gov_ok"
   /\ launchLock = i
@@ -84,7 +84,7 @@ HcLaunchDelivered(i) ==
   /\ term' = [term EXCEPT ![i] = "live"]
   /\ UNCHANGED <<wsMode, govChecked>>
 
-\* fleet/next-milestone.mjs:371-375 — hc run starts --keep terminal, but first_message.sent === false (still holds .launch.lock)
+\* fleet/next-milestone.ts main() launch — hc run starts --keep terminal, but first_message.sent === false (still holds .launch.lock)
 HcLaunchPromptFailed(i) ==
   /\ pc[i] = "gov_ok"
   /\ launchLock = i
@@ -93,7 +93,7 @@ HcLaunchPromptFailed(i) ==
   /\ term' = [term EXCEPT ![i] = "live"]
   /\ UNCHANGED <<wsMode, launchLock, govChecked>>
 
-\* fleet/next-milestone.mjs:375-382 — cleanupTerminal(address) kills+removes --keep terminal, releases .launch.lock, exits 2
+\* fleet/next-milestone.ts main() + cleanupTerminal() — cleanupTerminal(address) kills+removes --keep terminal, releases .launch.lock, exits 2
 CleanupAndExitOnDeliveryFail(i) ==
   /\ pc[i] = "delivery_failed"
   /\ launchLock = i
@@ -102,7 +102,7 @@ CleanupAndExitOnDeliveryFail(i) ==
   /\ term' = [term EXCEPT ![i] = "none"]
   /\ UNCHANGED <<wsMode, govChecked>>
 
-\* fleet/next-milestone.mjs:391-416 — docks in Herdr.app, atomically updates state.json, exits 0
+\* fleet/next-milestone.ts main() after the launch lock — docks in Herdr.app, atomically updates state.json, exits 0
 FinishLaunch(i) ==
   /\ pc[i] = "delivered"
   /\ pc' = [pc EXCEPT ![i] = "launched"]

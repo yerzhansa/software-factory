@@ -1,0 +1,1 @@
+{ "address": "term-r1", "state": "live", "status": { "app": { "name": "demo" }, "kind": "question", "msg": "Which ADR is current?", "state": "blocked" }, "where": { "machine": "local" }, "cwd": 42, "labels": { "round": 2 } }

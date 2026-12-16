@@ -18,7 +18,7 @@ Combines live-repo grounding and domain modeling with a strict one-question-at-a
 ## Operating Rules
 
 0. **Resolve Workspace & Ground in Live Docs/Code FIRST (mandatory before Q1).**
-   - Run `node ~/.software-factory/fleet/resolve-workspace.mjs --cwd "$(pwd)"` (or check `~/.fleet/workspaces.json`) to resolve the target workspace (e.g., `my-web-app`, `my-api`, `local-research`, or current repo).
+   - Run `node ~/.software-factory/fleet/resolve-workspace.ts --cwd "$(pwd)"` (or check `~/.fleet/workspaces.json`) to resolve the target workspace (e.g., `my-web-app`, `my-api`, `local-research`, or current repo).
    - Read all `readOnStart` files for that workspace (`CLAUDE.md`, `AGENTS.md`, `STATE.md`, design tokens, existing ADRs/specs/glossary) AND inspect the relevant live source files (use a read-only `Explore` subagent if >5 lookups are needed).
    - **Never ask the user for facts you can verify from the codebase or existing docs.**
    - If the workspace has `gitAllowed: false` (`local`), never suggest GitHub PRs or pushing local notes. If `docsGitignored: true`, never `git add -f docs/`. If `specsGitignored: true`, never `git add -f specs/` or suggest a Spec PR.

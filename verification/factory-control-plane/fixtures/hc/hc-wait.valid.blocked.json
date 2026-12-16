@@ -1,0 +1,1 @@
+{ "address": "term-d4", "state": "live", "status": { "app": "claude", "state": "blocked", "kind": "question", "msg": "Which ADR is current?" }, "reason": "blocked" }

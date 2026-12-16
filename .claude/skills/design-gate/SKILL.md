@@ -5,8 +5,8 @@ description: Repo-agnostic UI Design Gate (Pre-Build Claude Design + Export Form
 
 <!-- factory-paths -->
 > **Paths.** This skill runs from any folder. The factory is `~/.software-factory`.
-> - Resolve target repo design rules via `node ~/.software-factory/fleet/resolve-workspace.mjs --cwd <repo>` (reads optional private overrides from `~/.fleet/repos/<id>.json` — zero project-specific hardcoding in this skill).
-> - Post-build parity uses `/design-diff` (`~/.software-factory/.claude/skills/design-diff/scripts/capture-playwright.mjs` + `compare.py`).
+> - Resolve target repo design rules via `node ~/.software-factory/fleet/resolve-workspace.ts --cwd <repo>` (reads optional private overrides from `~/.fleet/repos/<id>.json` — zero project-specific hardcoding in this skill).
+> - Post-build parity uses `/design-diff` (`~/.software-factory/.claude/skills/design-diff/scripts/capture-playwright.ts` + `compare.py`).
 
 # `/design-gate` — UI Design, Export & `design-diff` Parity Gate
 
@@ -15,7 +15,7 @@ Runs automatically inside `/fleet` whenever `spec.md` declares `ui_change: true`
 ## Operating Rules
 
 - **Never draw from memory or by eye.** Ground every "before" and "after" artboard in the target repo's real design tokens, CSS variables, and real current-state screenshots.
-- **Obey target repo `designSystem` constraints** returned by `resolve-workspace.mjs` (if configured, e.g., guarded font/radius scales and helper copy caps).
+- **Obey target repo `designSystem` constraints** returned by `resolve-workspace.ts` (if configured, e.g., guarded font/radius scales and helper copy caps).
 - **Present visual proof in three places:**
   1. Published **`design_url`** (`https://claude.ai/artifact/...`) if Claude Design was used,
   2. Boxed & numbered **`board.png`** + `report.md` from `design-diff` (open locally or inspect with `Read`), and
@@ -26,7 +26,7 @@ Runs automatically inside `/fleet` whenever `spec.md` declares `ui_change: true`
 
 ## Phase 1: Pre-Build Design (Ground in Production)
 
-1. Run `node ~/.software-factory/fleet/resolve-workspace.mjs --cwd <repo>` to locate the repo's `designSystem.tokens`, `baselinesDir`, and `readOnStart` docs.
+1. Run `node ~/.software-factory/fleet/resolve-workspace.ts --cwd <repo>` to locate the repo's `designSystem.tokens`, `baselinesDir`, and `readOnStart` docs.
 2. Read the repo's real token CSS and existing UI components, plus current-state screenshots.
 3. Build/update Claude Design artboards (`Artifact { action: "quickstart", intent: "design" }`) covering every state in `spec.md`: before vs after, empty, active, loading, error, light + dark, wide + compact.
 
@@ -37,7 +37,7 @@ Save the local design bundle in `<repo>/.verification/<slug>/design/` (gitignore
 ## Phase 3: Fresh Design Review (Read-Only, Max 2 Rounds)
 
 Dispatch a separate fresh reviewer (given ONLY `spec.md` + `design_url` + `<design_dir>`) applying `impeccable` + `emil-design-eng` (plus `expo-native-ui` for mobile repos):
-- Verify token-scale & copy-limit compliance (from `resolve-workspace.mjs`).
+- Verify token-scale & copy-limit compliance (from `resolve-workspace.ts`).
 - Verify every state in `spec.md` is drawn cleanly with zero invented chrome.
 - Verdict: `PASS` | `REVISE` (tight fix list back to design agent, max 2 rounds) | `NEEDS_HUMAN`.
 
@@ -47,7 +47,7 @@ Runs automatically in `/fleet` after UI implementation (on **both single PRs to 
 
 1. **Run `design-diff` headless capture & compare** on every designed state (fresh Playwright page per capture — zero Chromium tiling bugs!):
    ```bash
-   node ~/.software-factory/.claude/skills/design-diff/scripts/capture-playwright.mjs compare \
+   node ~/.software-factory/.claude/skills/design-diff/scripts/capture-playwright.ts compare \
      --design <board.dc.html> \
      --impl <live-url-or-captured-html> \
      --out <scratch>/design-diff/<state> \

@@ -17,7 +17,7 @@ You are the author. A separate fresh agent reviews. Do not review your own spec,
 
 ## 1. Write the spec
 
-1. Resolve the target repo and its rules via `node ~/.software-factory/fleet/resolve-workspace.mjs --cwd "$(pwd)"`. Check `specsGitignored` and `docsGitignored`. If the spec exists, go to step 2.
+1. Resolve the target repo and its rules via `node ~/.software-factory/fleet/resolve-workspace.ts --cwd "$(pwd)"`. Check `specsGitignored` and `docsGitignored`. If the spec exists, go to step 2.
 2. **Choose workspace location based on `specsGitignored`:**
    - **If `specsGitignored: false` (tracked Spec PR):** Create a worktree in the target repo at `<worktreeDir>/docs/<slug>-spec`, on branch `docs/<slug>-spec` from the latest `origin/main`.
    - **If `specsGitignored: true` (local spec mode):** Do **NOT** create a branch or worktree. Write the spec directly in the main repo checkout at `<repo>/specs/<NNN>-<slug>/` (never commit `specs/` and never `git add -f specs/`).
@@ -32,7 +32,7 @@ python3 ~/.software-factory/.claude/skills/asd-ste100/scripts/ste-lint.py --disa
 6. Check that no decision was lost. Every `D-NNN` and `B<n>` in the ADR must be named in the spec:
 
 ```bash
-node ~/.software-factory/fleet/spec-review.mjs coverage --adr <absolute ADR path> --spec <absolute feature folder>
+node ~/.software-factory/fleet/spec-review.ts coverage --adr <absolute ADR path> --spec <absolute feature folder>
 ```
 
    Exit code 10 lists what is missing. Add each one where it belongs, or say in the spec why it is left out.
@@ -53,18 +53,18 @@ For each round, starting at 1, run this in the background. It opens a fresh `spe
 
 - **Tracked Spec PR (`specsGitignored: false`):**
   ```bash
-  node ~/.software-factory/fleet/spec-review.mjs review --spec <absolute feature folder> --pr <PR URL> --round <n> --context <absolute ADR path> [--fleet <fleet-id>]
+  node ~/.software-factory/fleet/spec-review.ts review --spec <absolute feature folder> --pr <PR URL> --round <n> --context <absolute ADR path> [--fleet <fleet-id>]
   ```
 - **Local spec mode (`specsGitignored: true`):**
   ```bash
-  node ~/.software-factory/fleet/spec-review.mjs review --spec <absolute feature folder> --local --round <n> --context <absolute ADR path> [--fleet <fleet-id>]
+  node ~/.software-factory/fleet/spec-review.ts review --spec <absolute feature folder> --local --round <n> --context <absolute ADR path> [--fleet <fleet-id>]
   ```
 
 | Exit code | What to do |
 | --- | --- |
 | 0 | Passed. Go to step 4. |
 | 10 | Serious findings. Fix them as below, then run the next round. |
-| 3 | The reviewer has a question. Answer it via `hc send <terminal> "<answer>"` (or directly in its Herdr tab) if the ADR answers it; otherwise ask the human. Then re-run the **same** `--round <n>` command so `spec-review.mjs` resumes waiting on that terminal, parses `round-<n>.md`, cleans up the terminal, and clears the blocked alert. |
+| 3 | The reviewer has a question. Answer it via `hc send <terminal> "<answer>"` (or directly in its Herdr tab) if the ADR answers it; otherwise ask the human. Then re-run the **same** `--round <n>` command so `spec-review.ts` resumes waiting on that terminal, parses `round-<n>.md`, cleans up the terminal, and clears the blocked alert. |
 | 2 | The run failed. Read the message. Start the same round once more. If it fails again, tell the human. |
 
 After a round:
@@ -84,13 +84,13 @@ Stop after 4 rounds. If serious findings remain, tell the human what they are an
 
 - **Tracked Spec PR (`specsGitignored: false`):**
   ```bash
-  node ~/.software-factory/fleet/spec-review.mjs ready --pr <PR URL> --title "<feature name>"
+  node ~/.software-factory/fleet/spec-review.ts ready --pr <PR URL> --title "<feature name>"
   ```
 - **Local spec mode (`specsGitignored: true`):**
   ```bash
-  node ~/.software-factory/fleet/spec-review.mjs ready --local --spec <absolute feature folder> --title "<feature name>"
+  node ~/.software-factory/fleet/spec-review.ts ready --local --spec <absolute feature folder> --title "<feature name>"
   ```
 
 2. Tell the human in a few lines: the PR link (or local `spec.md` path when `specsGitignored: true`), how many rounds it took, what to read (goal, decisions, user stories, diagram), each new default that a review added, and any open question.
-3. **If `specsGitignored: false`:** Run `gh pr ready <n>` when the required checks pass on the last commit. In the desktop app, turn on Auto-fix and do not poll CI. Elsewhere, use `gh pr checks --watch`. Never merge — the human's merge is the go-ahead for `/fleet`. After merge, run `spec-review.mjs clear --pr <PR URL>`, remove the worktree, and offer to start `/fleet`.
-4. **If `specsGitignored: true`:** Wait for the human's `"go"` in chat. Once approved, run `spec-review.mjs clear --local --spec <absolute feature folder>` and offer to start `/fleet` with the absolute `<repo>/specs/<NNN-slug>/spec.md` path.
+3. **If `specsGitignored: false`:** Run `gh pr ready <n>` when the required checks pass on the last commit. In the desktop app, turn on Auto-fix and do not poll CI. Elsewhere, use `gh pr checks --watch`. Never merge — the human's merge is the go-ahead for `/fleet`. After merge, run `spec-review.ts clear --pr <PR URL>`, remove the worktree, and offer to start `/fleet`.
+4. **If `specsGitignored: true`:** Wait for the human's `"go"` in chat. Once approved, run `spec-review.ts clear --local --spec <absolute feature folder>` and offer to start `/fleet` with the absolute `<repo>/specs/<NNN-slug>/spec.md` path.

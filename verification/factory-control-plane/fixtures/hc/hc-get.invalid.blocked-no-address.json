@@ -1,0 +1,1 @@
+{ "state": "live", "status": { "app": { "name": "demo" }, "kind": "permission", "msg": "Allow Bash: npm test?", "state": "blocked" }, "where": { "machine": "local" } }

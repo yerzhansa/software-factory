@@ -1,0 +1,5 @@
+{
+  "terminals": [
+    { "address": "term-m1", "name": "fleet-m9-demo-abcd", "agent": "claude", "state": "live", "status": "working", "template": "orchestrator", "labels": { "role": "fleet", "milestone": "m9-demo" } }
+  ]
+}

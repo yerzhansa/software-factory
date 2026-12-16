@@ -7,7 +7,7 @@ This guide walks through setting up Software Factory on a fresh machine, keeping
 | Tool | Required? | Purpose |
 | --- | --- | --- |
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`) | Required | Runs the orchestrator, coordinator, builder, and reviewer sessions |
-| [Node.js](https://nodejs.org/) 22+ | Required | Runs `fleet/*.mjs`, safety hooks, and the Herdr TUI panel |
+| [Node.js](https://nodejs.org/) 22.18+ | Required | Runs `fleet/*.ts`, safety hooks, and the Herdr TUI panel directly (built-in type stripping, no build step) |
 | `git` + [GitHub CLI (`gh`)](https://cli.github.com/) | Required | Worktrees, PR creation, CI checks, and `--attach` media uploads (`gh auth login`) |
 | [Herdr](https://github.com/herdr-dev/herdr) (`hc` / `herdr`) | Required for `/fleet`, `/coordinator`, `/spec-pr` | Spawns and messages background agent terminals (`hc run`, `hc wait`, `hc send`) |
 | Python 3 + Pillow (`~/.fleet/venv`) | Optional | Generates boxed `board.png` visual comparisons in `/design-diff` |
@@ -69,7 +69,7 @@ Merge this into `~/.claude/settings.json` (replace `/path/to/your/home` with you
         "hooks": [
           {
             "type": "command",
-            "command": "\"$(command -v node || echo /usr/local/bin/node)\" \"$HOME/.software-factory/.claude/hooks/secret-and-safety-guard.mjs\" pre-tool",
+            "command": "\"$(command -v node || echo /usr/local/bin/node)\" \"$HOME/.software-factory/.claude/hooks/secret-and-safety-guard.ts\" pre-tool",
             "timeout": 5
           }
         ]
@@ -80,7 +80,7 @@ Merge this into `~/.claude/settings.json` (replace `/path/to/your/home` with you
         "hooks": [
           {
             "type": "command",
-            "command": "\"$(command -v node || echo /usr/local/bin/node)\" \"$HOME/.software-factory/.claude/hooks/secret-and-safety-guard.mjs\" prompt",
+            "command": "\"$(command -v node || echo /usr/local/bin/node)\" \"$HOME/.software-factory/.claude/hooks/secret-and-safety-guard.ts\" prompt",
             "timeout": 5
           }
         ]
@@ -152,7 +152,7 @@ Save as `~/.fleet/repos/research.json`:
 Verify how any folder resolves:
 
 ```bash
-node ~/.software-factory/fleet/resolve-workspace.mjs --cwd /path/to/your/folder
+node ~/.software-factory/fleet/resolve-workspace.ts --cwd /path/to/your/folder
 ```
 
 ### Global alias map (optional)
@@ -188,13 +188,13 @@ python3 -m venv ~/.fleet/venv
 ~/.fleet/venv/bin/pip install pillow
 ```
 
-For headless HTML/DOM captures with `capture-playwright.mjs`, ensure Playwright and Chromium are installed in your target repo (or globally).
+For headless HTML/DOM captures with `capture-playwright.ts`, ensure Playwright and Chromium are installed in your target repo (or globally).
 
 ### Multi-Fleet TUI side panel in Herdr
 
 - **Herdr.app (macOS GUI):**
   ```bash
-  herdr-app do terminal.open '{"place":"right","name":"fleet-view-tui","folder":"'"$HOME"'/.software-factory","argv":["node","'"$HOME"'/.software-factory/herdr-plugin/bin/fleet-view-tui.mjs"]}'
+  herdr-app do terminal.open '{"place":"right","name":"fleet-view-tui","folder":"'"$HOME"'/.software-factory","argv":["node","'"$HOME"'/.software-factory/herdr-plugin/bin/fleet-view-tui.ts"]}'
   ```
 - **`herdr` TUI plugin:**
   ```bash
@@ -204,7 +204,9 @@ For headless HTML/DOM captures with `capture-playwright.mjs`, ensure Playwright 
 
 ### Local TLA+ self-verification (`check-factory.sh`)
 
-Running `bash ~/.software-factory/fleet/check-factory.sh` runs all 6 TLA+ models, 8 JS property checks, 1,206 safety-guard cases, and built-in selftests. To enable the TLA+ step, install Java 21+ and download `tla2tools.jar`, then set `TLA2TOOLS=/path/to/tla2tools.jar` (or place it where `verification/factory-control-plane/verify.mjs` checks).
+Run `npm ci` once in `~/.software-factory` first: `check-factory.sh` type-checks the code with `tsc --noEmit` from `node_modules`. The factory itself has no runtime dependencies.
+
+Running `bash ~/.software-factory/fleet/check-factory.sh` runs `tsc --noEmit`, all 6 TLA+ models, 29 parser, `hc` contract and `hc` call-site checks, 1,237 safety-guard cases (on the `.ts` hook and through its `.mjs` shim), the built-in selftests, and the `.mjs` shim proof. To enable the TLA+ step, install Java 21+ and download `tla2tools.jar`, then set `TLA2TOOLS=/path/to/tla2tools.jar` (or place it where `verification/factory-control-plane/verify.ts` checks).
 
 ### Remote machine offload (`--on <machine>`)
 
@@ -215,4 +217,4 @@ If you pair a second machine in Herdr (visible in `hc ls --json` under `machines
 - **`hc run ... developer` says template not found:** Run `./install.sh` and check `ls ~/.config/herdr-core/templates/`.
 - **Safety hook fails with `node: command not found`:** Use the absolute path to your Node binary in `~/.claude/settings.json` (see section 3).
 - **`design-diff` skips `board.png`:** Install Pillow into `~/.fleet/venv` (section 6) and re-run `./install.sh --check`.
-- **Stale `"running"` lanes after a crash or reboot:** Run `node ~/.software-factory/fleet/state.mjs --fleet <id> reconcile`.
+- **Stale `"running"` lanes after a crash or reboot:** Run `node ~/.software-factory/fleet/state.ts --fleet <id> reconcile`.
