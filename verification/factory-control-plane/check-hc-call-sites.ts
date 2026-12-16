@@ -8,7 +8,8 @@
  *     its whole-payload rule (governor CRITICAL, guard refuses, reconcile skips,
  *     TUI "hc unavailable", spec-review finds no reviewers);
  *   - one entry breaks a field the site READS (hc-ls.invalid.one-bad-entry.json:
- *     a numeric `address`): each site takes its own fail-safe direction;
+ *     a numeric `address`), or is not an object and not null (`0`, `"term-a1"`, `5`):
+ *     each site takes its own fail-safe direction;
  *   - an entry changes a field the site never reads
  *     (hc-ls.invalid.unread-field-drift.json): the result must equal the old one.
  * "hc not runnable" (no hc, or hc exits non-zero) keeps the old behavior everywhere.
@@ -35,6 +36,8 @@ const VALID_EMPTY = fixture("hc-ls.valid.empty.json").text;
 const VALID_STRING = fixture("hc-ls.valid.status-string.json").text;
 /** An `hc ls` reply with one entry that is exactly null. */
 const NULL_ENTRY = '{"terminals":[null]}';
+/** An `hc ls` reply whose terminals are `entries` (PR §5 #20: an entry that is not an object and not null is bad). */
+const lsOf = (...entries: unknown[]) => JSON.stringify({ terminals: entries });
 
 function jsonReport(run: FakeHcRun): Record<string, unknown> | null {
   try {
@@ -132,6 +135,9 @@ function checkGovernor(check: CheckFn): void {
       ["an orchestrator with a numeric name", "2", reply(worker(1), { address: "term-o1", name: 5, agent: "claude", state: "live", template: "orchestrator", labels: { role: "orchestrator" } }), {}],
       ["the caller's own entry with a numeric template", "1", reply({ address: "term-a1", name: "demo-self", agent: "claude", state: "live", template: 7 }), { HC_TERMINAL_ID: "term-a1" }],
       ["falsy entries (0, false, \"\")", "2", reply(0, false, "", null, worker(1)), {}],
+      // PR §5 #20: truthy non-objects too. The cap is tight, so the count reaches it only if every one is counted.
+      ["a string entry", "2", reply("term-a1", worker(1)), {}],
+      ["truthy non-object entries (5, true, [])", "4", reply(5, true, [], worker(1)), {}],
       ["a live worker with a numeric address", "3", ONE_BAD_ENTRY, {}],
     ];
     for (const [label, cap, ls, env] of badAtCap) {
@@ -177,6 +183,12 @@ function checkDuplicateGuard(check: CheckFn): void {
       // exit 2, no launch); now the guard refuses as for any bad entry (exit 1, no launch).
       ["a null entry in the labeled reply", { ls: NULL_ENTRY }],
       ["a clean labeled reply and a null entry in the plain reply", { lsLabeled: VALID_EMPTY, ls: NULL_ENTRY }],
+      // PR §5 #20: an entry that is not an object and not null refuses too. The old code launched on a falsy one in the
+      // labeled reply (`labeledTerms[0]` was falsy) and on any one in the plain reply (no field matched).
+      ["a falsy entry (0) in the labeled reply", { lsLabeled: lsOf(0), ls: VALID_EMPTY }],
+      ["a clean labeled reply and a falsy entry (false) in the plain reply", { lsLabeled: VALID_EMPTY, ls: lsOf(false) }],
+      ["a clean labeled reply and a string entry in the plain reply", { lsLabeled: VALID_EMPTY, ls: lsOf("term-a1") }],
+      ["a clean labeled reply and a number entry in the plain reply", { lsLabeled: VALID_EMPTY, ls: lsOf(5) }],
     ];
     for (const [label, opts] of refusals) {
       const run = nm(opts);
@@ -233,7 +245,15 @@ function checkReconcile(check: CheckFn): void {
       return { run, out: jsonReport(run), lanes };
     };
     // Unusable reply, or one entry with a bad field reconcile reads: nothing is reconciled, and hcError says why.
-    for (const [label, ls] of [...UNUSABLE_LS, ["one bad entry", ONE_BAD_ENTRY]] as [string, string][]) {
+    // PR §5 #20: also an entry that is not an object and not null, next to term-w1 live. The old code skipped it
+    // and marked lane-a stale.
+    const w1 = { address: "term-w1", state: "live" };
+    for (const [label, ls] of [
+      ...UNUSABLE_LS,
+      ["one bad entry", ONE_BAD_ENTRY],
+      ["a falsy entry (0) next to a live lane", lsOf(0, w1)],
+      ["a string entry next to a live lane", lsOf("term-a1", w1)],
+    ] as [string, string][]) {
       const { run, out, lanes } = reconcile({ ls });
       if (
         run.status !== 0 ||
@@ -298,6 +318,9 @@ function checkSpecReview(check: CheckFn): void {
       // of null, outside hcSafe's try): spec-review crashed with exit 1 before any launch.
       ["JSON null from both queries", null, null, ""],
       ["JSON null from the labeled query", null, WITH_BAD, "term-r2"],
+      // PR §5 #5: a numeric label value is a broken read field too, so this reviewer is skipped. The old code matched
+      // it (`String(labels.pr) === "7"`, and the `spec-rev-7-r` name).
+      ["a numeric pr label", { terminals: [{ address: "term-s0", name: "spec-rev-7-r1", state: "live", labels: { role: "spec-reviewer", pr: 7 } }] }, EMPTY, ""],
     ] as [string, unknown, unknown, string][]) {
       const got = find(labeled, plain).found;
       if (got !== want) return `findLiveReviewers with ${label}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`;
@@ -308,16 +331,23 @@ function checkSpecReview(check: CheckFn): void {
 
 /**
  * review() removes each live reviewer of the same spec from another round (`hc kill` + `hc rm` of its address,
- * or else its name). PR §5 #19: an entry with neither (missing or empty) is not cleaned up, because there is
- * nothing to address; the old code ran `hc kill undefined` / `hc rm undefined` (or `hc kill ""`). The review
+ * or else its name). PR §5 #19: an entry with neither (missing, empty or null) is not cleaned up, because there
+ * is nothing to address; the old code ran `hc kill undefined` / `hc rm undefined` (or `hc kill ""`, `hc kill null`).
+ * PR §5 #5: an entry with a broken read field (here `state: 5`) is skipped, so it is neither cleaned up when it is
+ * stale nor resumed when it is this round's reviewer; a new reviewer with the same `--name` is launched. The review
  * then runs as usual: one pass, the reviewer asks a question, exit 3.
  */
 function checkStaleReviewerCleanup(): string | null {
   const labels = { role: "spec-reviewer", spec: "001-demo" };
-  const pass = ["run", "wait --json --timeout 180 term-r1", "get term-r1 --json"];
+  const pass = ["run --name spec-rev-001-demo-r1", "wait --json --timeout 180 term-r1", "get term-r1 --json"];
   for (const [label, entry, before] of [
     ["no address and no name", { state: "live", labels }, []],
     ["empty address and empty name", { address: "", name: "", state: "live", labels }, []],
+    ["null address and null name", { address: null, name: null, state: "live", labels }, []],
+    // The old code ran `hc kill term-s1` / `hc rm term-s1` here.
+    ["a stale reviewer with a numeric state", { address: "term-s1", name: "spec-rev-001-demo-r0", state: 5, labels }, []],
+    // This round's own name: the old code resumed term-s2 (`hc get term-s2`, `hc wait term-s2`) instead of `hc run`.
+    ["this round's reviewer with a numeric state", { address: "term-s2", name: "spec-rev-001-demo-r1", state: 5, labels }, []],
     // Controls, as before: a stale reviewer is removed by its address, or by its name when it has no address.
     ["a stale reviewer with an address", { address: "term-s0", name: "spec-rev-001-demo-r0", state: "live", labels }, ["kill term-s0", "rm term-s0"]],
     ["a stale reviewer with only a name", { name: "spec-rev-001-demo-r0", state: "live", labels }, ["kill spec-rev-001-demo-r0", "rm spec-rev-001-demo-r0"]],
@@ -330,7 +360,7 @@ function checkStaleReviewerCleanup(): string | null {
       workFiles: { "specs/001-demo/spec.md": "# Demo spec\n" },
       replies: { run: '{"address":"term-r1","first_message":{"sent":true}}', wait: '{"state":"live"}', get: '{"address":"term-r1","state":"live","status":"blocked"}', read: "demo screen" },
     });
-    const calls = run.hcCalls.filter((c) => !c.startsWith("ls ")).map((c) => (c.startsWith("run ") ? "run" : c));
+    const calls = run.hcCalls.filter((c) => !c.startsWith("ls ")).map((c) => (c.startsWith("run ") ? `run --name ${/--name (\S+)/.exec(c)?.[1] ?? "?"}` : c));
     const want = [...before, ...pass];
     if (run.status !== 3 || JSON.stringify(calls) !== JSON.stringify(want) || !run.stderr.includes("the reviewer has a question in hc terminal term-r1")) {
       return `review with a live labeled reviewer of another round (${label}): exit ${run.status}, hc ${JSON.stringify(calls)}, want ${JSON.stringify(want)}, stderr ${JSON.stringify(run.stderr.trim().slice(0, 300))}`;
@@ -369,6 +399,19 @@ function checkFleetViewTui(check: CheckFn): void {
     const nullMachine = frame(JSON.stringify({ machines: [null], terminals: [blocked] }));
     if (nullMachine.run.status !== 0 || !nullMachine.text.includes("[hc:term-b2]") || unreadable(nullMachine.text) !== "1") {
       return `TUI with a null machines entry: exit ${nullMachine.run.status}\n${nullMachine.text.slice(0, 1200)}`;
+    }
+    // PR §5 #20: an entry that is not an object and not null is skipped and counted. The old code counted it as a shell
+    // ("1 live · 1 shells", no skip line).
+    for (const [label, odd] of [["a falsy entry (0)", 0], ["a string entry", "term-a1"]] as [string, unknown][]) {
+      const nonObject = frame(lsOf(odd, blocked));
+      if (nonObject.run.status !== 0 || !nonObject.text.includes("[hc:term-b2]") || !/1 live · 0 shells/.test(nonObject.text) || unreadable(nonObject.text) !== "1") {
+        return `TUI with ${label} next to a blocked agent: exit ${nonObject.run.status}\n${nonObject.text.slice(0, 1200)}`;
+      }
+    }
+    // PR §5 #6: a machines entry with a broken field is counted, not shown. The old code showed it ("remote: 5").
+    const badMachine = frame(JSON.stringify({ machines: [{ name: 5, state: "connected" }], terminals: [blocked] }));
+    if (badMachine.run.status !== 0 || !badMachine.text.includes("[hc:term-b2]") || unreadable(badMachine.text) !== "1" || badMachine.text.includes("remote:")) {
+      return `TUI with a machines entry whose name is a number: exit ${badMachine.run.status}\n${badMachine.text.slice(0, 1200)}`;
     }
     // Wholly unusable reply: "hc unavailable", as for no reply or text. PR §5 #6: for JSON whose `terminals` is not an
     // array, the old code showed an empty agent list ("0 live · 0 shells") with no warning. JSON null: as before.
