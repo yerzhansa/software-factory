@@ -21,7 +21,7 @@ One global control plane that works from **any folder** — **1 thin Layer-1 Coo
 
 ### 1. Specification & Review Engine (`.claude/skills/` + `.specify/`)
 - **`/grill-me`** — Grounded one-question-at-a-time specification interview with live repo inspection, domain glossary, automatic milestone splitting (`M1`, `M2`, …), and MADR 4.0 ADR output (`docs/adr/`).
-- **`/spec-pr`** — Takes an accepted ADR to a human-ready spec: writes `spec.md`, runs `/humanizer` + `/asd-ste100` (`ste-lint.py`), checks 100% ADR decision/behavior coverage (`fleet/spec-review.mjs coverage`), and runs fresh isolated `/review-spec` rounds over `hc`. Opens a draft Spec PR when `specs/` is tracked, or stays local on disk (`--local`, no PR) automatically when `specs/` is gitignored (`specsGitignored: true`).
+- **`/spec-pr`** — Takes an accepted ADR to a human-ready spec: writes `spec.md`, runs `/humanizer` + `/asd-ste100` (`ste-lint.py`), checks 100% ADR decision/behavior coverage (`fleet/spec-review.ts coverage`), and runs fresh isolated `/review-spec` rounds over `hc`. Opens a draft Spec PR when `specs/` is tracked, or stays local on disk (`--local`, no PR) automatically when `specs/` is gitignored (`specsGitignored: true`).
 - **`spec-kit` v1.5.0** — `.specify/` scripts/templates + all 9 skills: `/speckit-constitution`, `/speckit-specify`, `/speckit-clarify`, `/speckit-plan`, `/speckit-tasks`, `/speckit-analyze`, `/speckit-checklist`, `/speckit-implement`, `/speckit-converge`.
 - **`review-kit`** (5 read-only stages; credits in `.claude/skills/review-kit-format.md`):
   - `/review-spec` — Product value, untestable requirements, adversarial triggers, security, cross-spec consistency
@@ -32,21 +32,21 @@ One global control plane that works from **any folder** — **1 thin Layer-1 Coo
 - **`/humanizer`** (MIT) + **`/asd-ste100`** (MIT, with `ste-lint.py`) — Keep specs and PR descriptions concise and scannable.
 
 ### 2. Multi-Fleet Orchestrator & Automatic Verification (`fleet/` + `.claude/skills/`)
-- **`/coordinator`** — Single ultra-thin Layer-1 foreman watching all active fleets (`~/.fleet/fleets/*.json`), checking quota (`fleet/quota.mjs`), steering fleets over `hc send`, and surfacing only human decisions.
+- **`/coordinator`** — Single ultra-thin Layer-1 foreman watching all active fleets (`~/.fleet/fleets/*.json`), checking quota (`fleet/quota.ts`), steering fleets over `hc send`, and surfacing only human decisions.
 - **`/fleet`** — Orchestrates ephemeral `hc` workers per milestone with:
-  - **Zero-registration workspace auto-discovery** (`fleet/resolve-workspace.mjs`): detects git root, GitHub remote, `docs/` and `specs/` gitignore rules (`docsGitignored`, `specsGitignored`), and optional private overrides in `~/.fleet/repos/<id>.json` or `~/.fleet/workspaces.json`.
+  - **Zero-registration workspace auto-discovery** (`fleet/resolve-workspace.ts`): detects git root, GitHub remote, `docs/` and `specs/` gitignore rules (`docsGitignored`, `specsGitignored`), and optional private overrides in `~/.fleet/repos/<id>.json` or `~/.fleet/workspaces.json`.
   - **Mandatory Automatic Verification Flow** on every single PR to `main` and every umbrella PR: `spec-verification`, `e2e-video-verification` (blind video review), `design-diff` (element-by-element parity + boxed `board.png` + WCAG AA + focus + `break-ui`), `regression-check`, `local-subsystem-models`, `formal-verification`, and isolated `fresh-code-review`.
-  - **SHA-stamped readiness gate** (`fleet/state.mjs set-gate` / `check-ready --sha <headSha>`): repair commits automatically invalidate stale gate approvals.
-  - **Deterministic Resource Governor** (`fleet/governor.mjs` + `fleet/governor.json`) and **atomic heavy-run slot lock** (`fleet/slot-lock.mjs`, max 2 concurrent local builds/E2E/TLC runs with stale-PID recovery).
-  - **Auto-chained next milestones** (`fleet/next-milestone.mjs`): launches `M2`, `M3`, … in a clean Herdr session automatically after `M1` merges.
-- **`/design-gate` & `/design-diff`** — Pre-build design grounding + headless Playwright element-by-element visual diffing (`capture-playwright.mjs` + `compare.py --pixel --pairs` → boxed `board.png` + `wcag.json`).
+  - **SHA-stamped readiness gate** (`fleet/state.ts set-gate` / `check-ready --sha <headSha>`): repair commits automatically invalidate stale gate approvals.
+  - **Deterministic Resource Governor** (`fleet/governor.ts` + `fleet/governor.json`) and **atomic heavy-run slot lock** (`fleet/slot-lock.ts`, max 2 concurrent local builds/E2E/TLC runs with stale-PID recovery).
+  - **Auto-chained next milestones** (`fleet/next-milestone.ts`): launches `M2`, `M3`, … in a clean Herdr session automatically after `M1` merges.
+- **`/design-gate` & `/design-diff`** — Pre-build design grounding + headless Playwright element-by-element visual diffing (`capture-playwright.ts` + `compare.py --pixel --pairs` → boxed `board.png` + `wcag.json`).
 - **Herdr Multi-Fleet TUI Panel** (`herdr-plugin/`) — Zero-dependency ANSI side panel showing all active fleets, lanes, open PRs, `Needs You` questions, quota, and live `hc` agents.
 
 ### 3. Deterministic Safety Hooks & Formal Verification (`verification/`)
-- **Secret & Destructive-Action Guard** (`.claude/hooks/secret-and-safety-guard.mjs`): `PreToolUse` + `UserPromptSubmit` hook blocking `.env*`/`.ssh`/`.aws` reads, literal secrets across all edit tools/prompts, recursive shell-wrapper destructive `rm`/git/DB/cloud commands, `gh pr merge --admin`, and mock-server env unsets.
+- **Secret & Destructive-Action Guard** (`.claude/hooks/secret-and-safety-guard.ts`): `PreToolUse` + `UserPromptSubmit` hook blocking `.env*`/`.ssh`/`.aws` reads, literal secrets across all edit tools/prompts, recursive shell-wrapper destructive `rm`/git/DB/cloud commands, `gh pr merge --admin`, and mock-server env unsets.
 - **Formally Verified Control Plane (`bash fleet/check-factory.sh`):**
-  - **6 TLA+ / TLC models** (`StateStore`, `MultiFleetStore`, `SlotLock`, `VerificationGateAndMessaging`, `MilestoneHandoff`, `SpecReviewLifecycle`) + **8 real JS parser & gate property checks** (`check-parsers.mjs`).
-  - **1,200+ combinatorial safety-guard bypass & non-interference tests** (`verification/safety-guard/verify-guard.mjs`) + built-in selftests.
+  - **6 TLA+ / TLC models** (`StateStore`, `MultiFleetStore`, `SlotLock`, `VerificationGateAndMessaging`, `MilestoneHandoff`, `SpecReviewLifecycle`) + **8 real JS parser & gate property checks** (`check-parsers.ts`).
+  - **1,200+ combinatorial safety-guard bypass & non-interference tests** (`verification/safety-guard/verify-guard.ts`) + built-in selftests.
 - **Ready-to-Use Herdr Agent Templates (`herdr-templates/`):** 8 role templates (`coordinator`, `orchestrator`, `spec-author`, `spec-reviewer`, `developer`, `reviewer`, `tester`, `researcher`) linked by `./install.sh` into `~/.config/herdr-core/templates/`.
 
 ---
@@ -56,7 +56,7 @@ One global control plane that works from **any folder** — **1 thin Layer-1 Coo
 > For prerequisites, `~/.claude/settings.json` permissions, private `~/.fleet/repos/<id>.json` examples, optional companion skills, and troubleshooting, read **[SETUP.md](SETUP.md)**.
 
 ### 1. Prerequisites
-- **Required:** [Claude Code](https://docs.anthropic.com/en/docs/claude-code), Node.js 22+, `git`, [GitHub CLI (`gh`)](https://cli.github.com/), and [Herdr (`hc`)](https://github.com/herdr-dev/herdr).
+- **Required:** [Claude Code](https://docs.anthropic.com/en/docs/claude-code), Node.js 22.18+ (runs the `.ts` files directly with built-in type stripping, no build step), `git`, [GitHub CLI (`gh`)](https://cli.github.com/), and [Herdr (`hc`)](https://github.com/herdr-dev/herdr).
 - **Optional:** Python 3 + Pillow (`~/.fleet/venv`) for boxed `design-diff` boards, Playwright for headless visual diffing, Java 21+ + `tla2tools.jar` for local TLA+ proofs.
 
 ### 2. Install & Verify Wiring
@@ -83,7 +83,7 @@ Add the deterministic `PreToolUse` and `UserPromptSubmit` hooks (plus `Read(~/.s
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$HOME/.software-factory/.claude/hooks/secret-and-safety-guard.mjs\" pre-tool"
+            "command": "node \"$HOME/.software-factory/.claude/hooks/secret-and-safety-guard.ts\" pre-tool"
           }
         ]
       }
@@ -93,7 +93,7 @@ Add the deterministic `PreToolUse` and `UserPromptSubmit` hooks (plus `Read(~/.s
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$HOME/.software-factory/.claude/hooks/secret-and-safety-guard.mjs\" prompt"
+            "command": "node \"$HOME/.software-factory/.claude/hooks/secret-and-safety-guard.ts\" prompt"
           }
         ]
       }
@@ -109,7 +109,7 @@ Add the deterministic `PreToolUse` and `UserPromptSubmit` hooks (plus `Read(~/.s
 4. **Dock the Live Multi-Fleet View in Herdr:**
    - **Herdr.app (macOS GUI):**
      ```bash
-     herdr-app do terminal.open '{"place":"right","name":"fleet-view-tui","folder":"'"$HOME"'/.software-factory","argv":["node","'"$HOME"'/.software-factory/herdr-plugin/bin/fleet-view-tui.mjs"]}'
+     herdr-app do terminal.open '{"place":"right","name":"fleet-view-tui","folder":"'"$HOME"'/.software-factory","argv":["node","'"$HOME"'/.software-factory/herdr-plugin/bin/fleet-view-tui.ts"]}'
      ```
    - **`herdr` TUI plugin:**
      ```bash
@@ -121,5 +121,6 @@ Add the deterministic `PreToolUse` and `UserPromptSubmit` hooks (plus `Read(~/.s
 Verify all 6 TLA+ models (requires Java + `tla2tools.jar` via `mise` or `TLA2TOOLS`/`JAVA` env vars), 8 JS property checks, 1,200+ safety-guard cases, slot-lock, and selftests:
 
 ```bash
+npm ci   # once: installs TypeScript for the `tsc --noEmit` step
 bash fleet/check-factory.sh
 ```

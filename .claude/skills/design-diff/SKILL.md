@@ -11,10 +11,10 @@ Two **captures** (the computed styles and boxes of every visible element in a **
 
 ## Fast Headless Mode (Default for `/fleet` Workers — Zero Manual Clicks)
 
-When comparing a local Claude Design `.dc.html` board or a live local web/Storybook/Electron URL inside an automated `hc` worker, run `capture-playwright.mjs` directly (uses a **fresh Playwright page per capture**, includes leaf-text **WCAG AA contrast** + horizontal overflow checks, and automatically invokes `compare.py --pixel --pairs`):
+When comparing a local Claude Design `.dc.html` board or a live local web/Storybook/Electron URL inside an automated `hc` worker, run `capture-playwright.ts` directly (uses a **fresh Playwright page per capture**, includes leaf-text **WCAG AA contrast** + horizontal overflow checks, and automatically invokes `compare.py --pixel --pairs`):
 
 ```bash
-node $DD/capture-playwright.mjs compare \
+node $DD/capture-playwright.ts compare \
   --design <board.dc.html> \
   --impl <http://127.0.0.1:PORT/path-or-html> \
   --out <run>/<pair> \

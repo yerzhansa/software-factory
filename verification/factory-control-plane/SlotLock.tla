@@ -1,7 +1,7 @@
 ---- MODULE SlotLock ----
 EXTENDS Naturals, FiniteSets
 
-\* Models fleet/slot-lock.mjs: atomic heavy-run slot pool (MAX_SLOTS = 2) shared by 3 workers.
+\* Models fleet/slot-lock.ts: atomic heavy-run slot pool (MAX_SLOTS = 2) shared by 3 workers.
 \* Uses ONE exclusive POSIX mkdir mutex (slots.lock) protecting the slots.json lease table
 \* with unique lease tokens + live-PID liveness checks (`process.kill(pid, 0)`).
 \*
