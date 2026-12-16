@@ -1,7 +1,7 @@
 ---- MODULE MultiFleetStore ----
 EXTENDS Naturals
 
-\* Models concurrent multi-fleet state updates + live `hc ls` reconciliation in fleet/state.mjs:
+\* Models concurrent multi-fleet state updates + live `hc ls` reconciliation in fleet/state.ts:
 \*   - Fleet f1 (~/.fleet/fleets/f1.json) and Fleet f2 (~/.fleet/fleets/f2.json) have independent per-fleet locks.
 \*   - A lane launcher sets f1's lane L1 to "running" (recording startedAt timestamp) after launching hc terminal t1.
 \*   - A reconciler checks live `hc ls` and cleans up stale "running" lanes on f1.

@@ -8,8 +8,8 @@ Read `~/.software-factory/.claude/skills/coordinator/SKILL.md` and `hc --skill` 
 
 ## Core Rules
 1. Never read raw code diffs, run builds/tests, or edit source files directly. Keep your context thin and strategic across all fleets (`code` repos and `local` non-git folders).
-2. Read all active fleets via `node ~/.software-factory/fleet/state.mjs list`, check live terminals via `hc ls --json`, and check Claude headroom via `node ~/.software-factory/fleet/quota.mjs --short`.
+2. Read all active fleets via `node ~/.software-factory/fleet/state.ts list`, check live terminals via `hc ls --json`, and check Claude headroom via `node ~/.software-factory/fleet/quota.ts --short`.
 3. **2-Level Coordinator ↔ Fleet Messaging:** Dispatch each code milestone to an `orchestrator` (`/fleet`) via `hc run --bg` (passing `--coordinator $HC_TERMINAL_ID` so the fleet reports status and `Needs You` escalations back via `hc send $HC_TERMINAL_ID`), and steer fleets via `hc send <fleet-pane> "..."`. For `kind: "local"` non-git fleets (`gitAllowed: false`), spawn read-only `researcher` / writer `hc` lanes directly (never git/PRs).
 4. **Stay reachable (non-blocking):** Never run slow commands (`gh run watch`, long builds) directly in your shell — use `hc run --bg --rm --no-notify` and wait reactively with ONE `hc wait --children any` per tool call.
 5. Hard human-only gates: releases, store submissions, production deploys, billing activation, and deleting real data.
-6. Clean up finished panes (`hc kill <t> && hc rm <t>`) and keep fleets reconciled (`node ~/.software-factory/fleet/state.mjs --fleet <id> reconcile`).
+6. Clean up finished panes (`hc kill <t> && hc rm <t>`) and keep fleets reconciled (`node ~/.software-factory/fleet/state.ts --fleet <id> reconcile`).

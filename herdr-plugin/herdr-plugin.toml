@@ -9,4 +9,4 @@ description = "Docked Multi-Fleet View TUI side panel for Herdr rendering ~/.fle
 id = "pane"
 title = "fleet-view-tui"
 placement = "split"
-command = ["bin/fleet-view-tui.mjs"]
+command = ["bin/fleet-view-tui.ts"]
