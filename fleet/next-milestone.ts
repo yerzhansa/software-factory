@@ -30,7 +30,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { decodeHcLs, decodeHcRunResult, decodeOr, parseHcOutput, type HcRunResult, type HcTerminal } from "./hc-contract.ts";
+import { decodeHcLsFor, decodeHcRunResult, decodeOr, parseHcOutput, type HcRunResult, type HcTerminalView } from "./hc-contract.ts";
 import { resolveStatePath, updateStateFile, withFileLock, type Lane } from "./state.ts";
 import {
   USER_WORKSPACES_PATH,
@@ -197,13 +197,17 @@ function cleanupTerminal(address: string): void {
   hcSafe(["rm", address], 15_000);
 }
 
-type GuardLs = { kind: "ok"; terminals: HcTerminal[] } | { kind: "unavailable" } | { kind: "invalid"; error: string };
+/** The `hc ls` fields the duplicate guard reads. Drift in any other field changes nothing. */
+const GUARD_READS = { fields: ["state", "address", "name"], labels: ["milestone"] } as const;
+type GuardTerminal = HcTerminalView<(typeof GUARD_READS.fields)[number], (typeof GUARD_READS.labels)[number]>;
+
+type GuardLs = { kind: "ok"; terminals: GuardTerminal[] } | { kind: "unavailable" } | { kind: "invalid"; error: string };
 
 /**
  * `hc ls --json` for the duplicate guard. hc not runnable (missing, non-zero
  * exit, timeout) is "unavailable", which keeps the old behavior (nothing live).
- * Any decode failure, including ONE undecodable entry, is "invalid": a skipped
- * entry could be the duplicate, so the caller refuses to launch.
+ * An unusable reply, or ONE entry that breaks a field the guard reads, is
+ * "invalid": that entry could be the duplicate, so the caller refuses to launch.
  */
 function hcLsForGuard(args: string[]): GuardLs {
   let out: string;
@@ -212,11 +216,13 @@ function hcLsForGuard(args: string[]): GuardLs {
   } catch {
     return { kind: "unavailable" };
   }
-  const res = parseHcOutput(out, decodeHcLs);
-  return res.ok ? { kind: "ok", terminals: res.value.terminals } : { kind: "invalid", error: res.error };
+  const res = parseHcOutput(out, (value) => decodeHcLsFor(value, GUARD_READS));
+  if (!res.ok) return { kind: "invalid", error: res.error };
+  const [bad] = res.value.bad;
+  return bad ? { kind: "invalid", error: bad.error } : { kind: "ok", terminals: res.value.terminals };
 }
 
-type DuplicateGuard = { ok: true; existing: HcTerminal | null } | { ok: false; error: string };
+type DuplicateGuard = { ok: true; existing: GuardTerminal | null } | { ok: false; error: string };
 
 function guardRefusal(milestone: string | undefined, error: string): string {
   return `duplicate guard cannot read hc ls --json (${error}); refusing to launch milestone "${milestone}"`;

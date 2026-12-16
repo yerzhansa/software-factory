@@ -31,7 +31,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { decodeHcLs, parseHcJson, type HcTerminal } from "./hc-contract.ts";
+import { decodeHcLsFor, parseHcOutput, type HcTerminalView } from "./hc-contract.ts";
 import { FLEET_HOME, resolveWorkspace, slugifyId } from "./resolve-workspace.ts";
 
 /** A string that is known not to be empty (made only by `nonEmpty` / `isNonEmpty`). */
@@ -40,13 +40,14 @@ export type NonEmpty<T extends string = string> = T & { readonly __nonEmpty: tru
 /** A fleet state file path. Never "": an empty path used to fall back to some other fleet's file. */
 export type StatePath = NonEmpty;
 
-export function isNonEmpty<T extends string>(value: T): value is NonEmpty<T> {
-  return value.length > 0;
+/** False for "" and for anything that is not a string at run time (null from an untyped JS caller). */
+export function isNonEmpty<T extends string>(value: T | null | undefined): value is NonEmpty<T> {
+  return typeof value === "string" && value.length > 0;
 }
 
 /** Returns `value` as NonEmpty, or throws when it is "" (or not a string at run time). */
 export function nonEmpty<T extends string>(value: T, what = "value"): NonEmpty<T> {
-  if (typeof value !== "string" || !isNonEmpty(value)) {
+  if (!isNonEmpty(value)) {
     throw new TypeError(`${what} must be a non-empty string, got ${JSON.stringify(value)}`);
   }
   return value;
@@ -114,8 +115,8 @@ export function fleetFilePath(fleetId: string): StatePath {
   return nonEmpty(path.join(FLEETS_DIR, `${slugifyId(fleetId)}.json`), "fleet file path");
 }
 
-/** Never returns "": each empty input (path, FLEET_STATE_FILE, fleet id, FLEET_ID) falls through. */
-export function resolveStatePath(explicitPath = "", { fleetId = "" }: { fleetId?: string } = {}): StatePath {
+/** Never returns "": each empty input (path, FLEET_STATE_FILE, fleet id, FLEET_ID) falls through, and so does a null path. */
+export function resolveStatePath(explicitPath: string | null = "", { fleetId = "" }: { fleetId?: string } = {}): StatePath {
   if (isNonEmpty(explicitPath)) return explicitPath;
   const envFile = process.env.FLEET_STATE_FILE ?? "";
   if (isNonEmpty(envFile)) return envFile;
@@ -230,11 +231,11 @@ function writeStateUnlocked(state: FleetState, statePath: StatePath): void {
 
 /**
  * Atomically reads, mutates, and replaces a fleet state file under its exclusive lock.
- * `statePath` omitted (undefined) means resolveStatePath(). An empty string is
+ * `statePath` omitted (undefined or null) means resolveStatePath(). An empty string is
  * rejected with a TypeError before any lock or write (NonEmpty guard).
  */
-export function updateStateFile(mutator: (state: FleetState) => void, statePath?: StatePath): FleetState {
-  const targetPath = statePath === undefined ? resolveStatePath() : nonEmpty(statePath, "updateStateFile statePath");
+export function updateStateFile(mutator: (state: FleetState) => void, statePath?: StatePath | null): FleetState {
+  const targetPath = statePath === undefined || statePath === null ? resolveStatePath() : nonEmpty(statePath, "updateStateFile statePath");
   const lockDir = `${targetPath}.lock`;
   return withFileLock(lockDir, () => {
     const state = readStateUnlocked(targetPath);
@@ -261,19 +262,34 @@ export function listAllFleets({ fleetsDir = FLEETS_DIR, includeLegacy = true }: 
   return out;
 }
 
-/** Live terminals from `hc ls --json`, or null when hc fails or its JSON breaks the contract (then nothing is reconciled). */
-function fetchLiveHcTerminals(): HcTerminal[] | null {
+/** The `hc ls` fields reconcile reads. Drift in any other field changes nothing. */
+const RECONCILE_READS = { fields: ["state", "address", "name"] } as const;
+export type LiveTerminal = HcTerminalView<(typeof RECONCILE_READS.fields)[number], never>;
+
+/**
+ * Live terminals for reconcile. `terminals` is null when nothing may be reconciled:
+ *   - hc not runnable (missing, non-zero exit, timeout): hcError null, as before;
+ *   - the reply is unusable, or ONE entry breaks a field reconcile reads: hcError
+ *     says why. A skipped entry could be a live lane, so no lane is marked stale.
+ */
+export type LiveHcSnapshot = { terminals: LiveTerminal[] | null; hcError: string | null };
+
+function fetchLiveHcTerminals(): LiveHcSnapshot {
+  let raw: string;
   try {
-    const raw = execFileSync("hc", ["ls", "--json"], {
+    raw = execFileSync("hc", ["ls", "--json"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 5_000,
-    }).trim();
-    if (!raw) return null;
-    return parseHcJson(raw, decodeHcLs)?.terminals ?? null;
+    });
   } catch {
-    return null;
+    return { terminals: null, hcError: null };
   }
+  const ls = parseHcOutput(raw, (value) => decodeHcLsFor(value, RECONCILE_READS));
+  if (!ls.ok) return { terminals: null, hcError: `hc ls --json contract violation: ${ls.error}` };
+  const [bad] = ls.value.bad;
+  if (bad) return { terminals: null, hcError: `hc ls --json contract violation: ${bad.error}` };
+  return { terminals: ls.value.terminals, hcError: null };
 }
 
 /**
@@ -283,11 +299,14 @@ function fetchLiveHcTerminals(): HcTerminal[] | null {
  */
 export function reconcileFleet(
   statePath: StatePath = resolveStatePath(),
-  { getLiveTerminals = fetchLiveHcTerminals }: { getLiveTerminals?: () => HcTerminal[] | null | undefined } = {},
-): { state: FleetState; reconciled: string[] } {
+  { getLiveTerminals = fetchLiveHcTerminals }: { getLiveTerminals?: () => LiveHcSnapshot } = {},
+): { state: FleetState; reconciled: string[]; hcError: string | null } {
   const changed: string[] = [];
+  let hcError: string | null = null;
   const state = updateStateFile((s) => {
-    const liveTerms = getLiveTerminals();
+    const snapshot = getLiveTerminals();
+    hcError = snapshot.hcError;
+    const liveTerms = snapshot.terminals;
     if (!Array.isArray(liveTerms)) return;
     const snapTs = Date.now();
     const liveIds = new Set<string>();
@@ -311,7 +330,7 @@ export function reconcileFleet(
       }
     }
   }, statePath);
-  return { state, reconciled: changed };
+  return { state, reconciled: changed, hcError };
 }
 
 /**
@@ -505,8 +524,8 @@ function runCli(): void {
   }
 
   if (cmd === "reconcile") {
-    const { reconciled } = reconcileFleet(statePath);
-    console.log(JSON.stringify({ statePath, reconciled }, null, 2));
+    const { reconciled, hcError } = reconcileFleet(statePath);
+    console.log(JSON.stringify({ statePath, reconciled, hcError }, null, 2));
     process.exit(0);
   }
 

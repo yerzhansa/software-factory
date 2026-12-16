@@ -16,7 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { decodeHcLsEntries, decodeHcTerminal, parseHcOutput } from "./hc-contract.ts";
+import { decodeHcLsFor, parseHcOutput } from "./hc-contract.ts";
 
 /** The fields of `fleet/governor.json` (tracked in this repo) that this script reads. */
 type GovernorConfig = { limits: { ramMaxUsedPct: number; diskMinFreeGB: number; maxConcurrentLanes?: number } };
@@ -61,13 +61,17 @@ function getRamUsedPct(): number {
   return Number(((used / totalBytes) * 100).toFixed(1));
 }
 
+/** The `hc ls` fields the lane count reads. Drift in any other field changes nothing. */
+const GOVERNOR_READS = { fields: ["state", "address", "template", "parent", "name", "agent"], labels: ["role", "lane"] } as const;
+
 /**
  * Live hc worker lanes. Three outcomes:
  *   - hc not runnable (missing, non-zero exit, timeout): 0 and no error, as before;
  *   - the whole `hc ls --json` reply unusable (empty, not JSON, wrong top-level
  *     shape): an error, which makes the governor fail closed (CRITICAL);
- *   - otherwise each entry is decoded on its own and an odd entry is skipped,
- *     so one bad entry never hides the other lanes.
+ *   - otherwise each entry is checked only on the fields counted below. An entry
+ *     that breaks one of them counts as one live agent (fail closed), so a bad
+ *     entry never lowers the count.
  */
 function getLiveHcAgentCount(): { count: number; error: string | null } {
   let raw: string;
@@ -80,15 +84,11 @@ function getLiveHcAgentCount(): { count: number; error: string | null } {
   } catch {
     return { count: 0, error: null };
   }
-  const entries = parseHcOutput(raw, decodeHcLsEntries);
-  if (!entries.ok) return { count: 0, error: `hc ls --json contract violation: ${entries.error}` };
-  const terms = entries.value.flatMap((entry) => {
-    const res = decodeHcTerminal(entry);
-    return res.ok ? [res.value] : [];
-  });
+  const ls = parseHcOutput(raw, (value) => decodeHcLsFor(value, GOVERNOR_READS));
+  if (!ls.ok) return { count: 0, error: `hc ls --json contract violation: ${ls.error}` };
   const selfId = process.env.HC_TERMINAL_ID || "";
   return {
-    count: terms.filter((t) => {
+    count: ls.value.bad.length + ls.value.terminals.filter((t) => {
       if (!t || t.state === "finished") return false;
       if (selfId && t.address === selfId) return false;
       if (NON_WORKER_TEMPLATES.has(String(t.template || "").toLowerCase())) return false;
@@ -132,10 +132,12 @@ const lanesCritical = liveAgents >= maxConcurrentLanes;
 // Fail closed: an unusable hc ls reply must not read as "no lanes running".
 const hcCritical = hcError !== null;
 const critical = ramCritical || diskCritical || lanesCritical || hcCritical;
+// Only real pressure pauses a running lane (--enforce). An unreadable hc ls only blocks new lanes.
+const pauseWorthy = ramCritical || diskCritical || lanesCritical;
 
 let action = "none";
 let pausedContainer: string | null = null;
-if (critical && enforce) {
+if (pauseWorthy && enforce) {
   pausedContainer = pauseNewestFleetContainer();
   action = pausedContainer ? `docker_pause:${pausedContainer}` : "block_new_lanes_only";
 } else if (critical) {

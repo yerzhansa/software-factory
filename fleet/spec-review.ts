@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
   decodeHcGet,
-  decodeHcLs,
+  decodeHcLsFor,
   decodeHcRunResult,
   decodeHcWait,
   decodeOr,
@@ -33,7 +33,7 @@ import {
   normalizeHcStatus,
   type HcRawStatus,
   type HcRunResult,
-  type HcTerminal,
+  type HcTerminalView,
 } from "./hc-contract.ts";
 import { resolveStatePath, updateStateFile, type Lane, type StatePath } from "./state.ts";
 
@@ -152,15 +152,22 @@ function cleanupTerminal(terminalAddr: string): void {
 /** Runs one hc command and returns its parsed reply (see hcSafe). Tests pass a stub. */
 export type HcRunner = (args: string[], timeout?: number) => unknown;
 
-export function findLiveReviewers(target: ReviewTarget, runHc: HcRunner = hcSafe): HcTerminal[] {
-  const labeled = runHc(
-    ["ls", "--json", "--label", "role=spec-reviewer", "--label", `${target.hcLabelKey}=${target.hcLabelVal}`],
-    10_000,
+const REVIEWER_FIELDS = ["state", "address", "name"] as const;
+export type ReviewerTerminal = HcTerminalView<(typeof REVIEWER_FIELDS)[number], "role" | ReviewTarget["hcLabelKey"]>;
+
+/**
+ * Live reviewer terminals for `target`, from a labeled and a plain `hc ls --json`.
+ * Each entry is checked only on the fields read here. An entry that breaks one of
+ * them is skipped and the rest are kept; an unusable reply (or a failed hc) adds none.
+ */
+export function findLiveReviewers(target: ReviewTarget, runHc: HcRunner = hcSafe): ReviewerTerminal[] {
+  const reads = { fields: REVIEWER_FIELDS, labels: ["role", target.hcLabelKey] as const };
+  const terminals = (reply: unknown): ReviewerTerminal[] => decodeOr(reply, (value) => decodeHcLsFor(value, reads), null)?.terminals ?? [];
+  const labeledTerms = terminals(
+    runHc(["ls", "--json", "--label", "role=spec-reviewer", "--label", `${target.hcLabelKey}=${target.hcLabelVal}`], 10_000),
   );
-  const labeledTerms = decodeOr(labeled, decodeHcLs, null)?.terminals ?? [];
-  const all = runHc(["ls", "--json"], 10_000);
-  const allTerms = decodeOr(all, decodeHcLs, null)?.terminals ?? [];
-  const seen = new Map<string | null | undefined, HcTerminal>();
+  const allTerms = terminals(runHc(["ls", "--json"], 10_000));
+  const seen = new Map<string | null | undefined, ReviewerTerminal>();
   for (const t of [...labeledTerms, ...allTerms]) {
     if (!t || t.state === "finished") continue;
     const isMatch =

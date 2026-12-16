@@ -18,11 +18,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   decodeHcGet,
-  decodeHcLs,
+  decodeHcLsFor,
   normalizeHcStatus,
   parseHcJson,
   type HcMachine,
   type HcTerminal,
+  type HcTerminalView,
 } from "../../fleet/hc-contract.ts";
 import { formatQuotaSummary, readClaudeQuota } from "../../fleet/quota.ts";
 import { registryWorkspaces } from "../../fleet/resolve-workspace.ts";
@@ -40,7 +41,18 @@ import {
 /** One row of `gh pr list --json number,title,headRefName,isDraft`, plus where it came from. */
 type PrItem = { number?: number; title?: string; headRefName?: string; isDraft?: boolean; repoLabel: string };
 type PrCache = { at: number; items: PrItem[]; key: string };
-type HcSnapshot = { at: number; terminals: HcTerminal[]; machines: HcMachine[]; blockedDetails: Record<string, string>; ok: boolean };
+/** The `hc ls` fields the panel reads. Drift in any other field changes nothing. */
+const TUI_READS = { fields: ["state", "address", "status", "template", "name", "agent", "where", "cwd"] } as const;
+type TuiTerminal = HcTerminalView<(typeof TUI_READS.fields)[number], never>;
+/** `unreadable`: hc ls entries (terminals or machines) skipped because a field the panel reads is broken. */
+type HcSnapshot = {
+  at: number;
+  terminals: TuiTerminal[];
+  machines: HcMachine[];
+  blockedDetails: Record<string, string>;
+  ok: boolean;
+  unreadable: number;
+};
 type CpuTicks = { idle: number; total: number };
 type MachineStats = { totalGB: number; usedGB: number; ramPct: number; cpuPct: number; load1: number; diskFreeGB: number; agentProcs: number };
 
@@ -66,7 +78,7 @@ const WHITE = "\x1b[37m";
 
 let scrollOffset = 0;
 let prCache: PrCache = { at: 0, items: [], key: "" };
-let hcCache: HcSnapshot = { at: 0, terminals: [], machines: [], blockedDetails: {}, ok: false };
+let hcCache: HcSnapshot = { at: 0, terminals: [], machines: [], blockedDetails: {}, ok: false, unreadable: 0 };
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 let lastCpuSample: (CpuTicks & { at: number }) | null = null;
 let lastCpuPct = 0;
@@ -188,12 +200,13 @@ function getHcSnapshot(): HcSnapshot {
   if (now - hcCache.at < 2000) return hcCache;
   const raw = safeExec("hc ls --json", 2000);
   if (!raw) {
-    hcCache = { at: now, terminals: [], machines: [], blockedDetails: {}, ok: false };
+    hcCache = { at: now, terminals: [], machines: [], blockedDetails: {}, ok: false, unreadable: 0 };
     return hcCache;
   }
   try {
-    // Malformed or contract-breaking JSON is "hc unavailable", as a parse error always was.
-    const parsed = parseHcJson(raw, decodeHcLs);
+    // A wholly unusable reply (not JSON, wrong top-level shape) is "hc unavailable", as a parse error always was.
+    // One entry with a broken field the panel reads is skipped and counted; the others are still shown.
+    const parsed = parseHcJson(raw, (value) => decodeHcLsFor(value, TUI_READS));
     if (parsed === null) throw new Error("hc ls --json broke the contract");
     const terminals = parsed.terminals;
     const blockedDetails: Record<string, string> = {};
@@ -206,12 +219,13 @@ function getHcSnapshot(): HcSnapshot {
     hcCache = {
       at: now,
       terminals,
-      machines: parsed.machines ?? [],
+      machines: parsed.machines,
       blockedDetails,
       ok: true,
+      unreadable: parsed.bad.length + parsed.badMachines,
     };
   } catch {
-    hcCache = { at: now, terminals: [], machines: [], blockedDetails: {}, ok: false };
+    hcCache = { at: now, terminals: [], machines: [], blockedDetails: {}, ok: false, unreadable: 0 };
   }
   return hcCache;
 }
@@ -421,6 +435,9 @@ function renderLines(width: number): string[] {
 
   const remoteTag = connectedMachines.length > 0 ? ` · remote: ${connectedMachines.join(",")}` : "";
   lines.push(rule("HC AGENTS", width, `${hcAgents.length} live · ${hcShells} shells${remoteTag}`));
+  if (hcSnap.unreadable > 0) {
+    lines.push(`  ${YELLOW}${hcSnap.unreadable} unreadable hc ls ${hcSnap.unreadable === 1 ? "entry" : "entries"} skipped${R}`);
+  }
   if (!hcSnap.ok) {
     lines.push(`  ${DIM}hc unavailable${R}`);
   } else if (hcAgents.length === 0) {
