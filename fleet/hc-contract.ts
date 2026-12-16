@@ -154,18 +154,36 @@ function fail<T>(error: string): Decoded<T> {
   return { ok: false, error };
 }
 
-/** `hc ls --json`: `{ terminals: HcTerminal[], machines?: HcMachine[] }`. */
-export function decodeHcLs(value: unknown): Decoded<HcLs> {
+/** One entry of `hc ls --json`'s `terminals`. */
+export function decodeHcTerminal(value: unknown, where = "hc terminal"): Decoded<HcTerminal> {
+  if (!isRecord(value)) return fail(`${where} must be an object, got ${describe(value)}`);
+  const err = checkFields(value, TERMINAL_FIELDS, where);
+  return err ? fail(err) : { ok: true, value: value as HcTerminal };
+}
+
+/**
+ * Only the top-level shape of `hc ls --json`: an object whose `terminals` is an
+ * array. The entries are left undecoded, for callers that decode (and skip)
+ * them one by one, such as the governor's lane count.
+ */
+export function decodeHcLsEntries(value: unknown): Decoded<unknown[]> {
   if (!isRecord(value)) return fail(`hc ls: payload must be an object, got ${describe(value)}`);
   if (!Array.isArray(value.terminals)) return fail(`hc ls: terminals must be an array, got ${describe(value.terminals)}`);
-  for (const [i, t] of value.terminals.entries()) {
-    if (!isRecord(t)) return fail(`hc ls: terminals[${i}] must be an object, got ${describe(t)}`);
-    const err = checkFields(t, TERMINAL_FIELDS, `hc ls: terminals[${i}]`);
-    if (err) return fail(err);
+  return { ok: true, value: value.terminals };
+}
+
+/** `hc ls --json`: `{ terminals: HcTerminal[], machines?: HcMachine[] }`. Any bad entry rejects the whole payload. */
+export function decodeHcLs(value: unknown): Decoded<HcLs> {
+  const entries = decodeHcLsEntries(value);
+  if (!entries.ok) return entries;
+  for (const [i, t] of entries.value.entries()) {
+    const res = decodeHcTerminal(t, `hc ls: terminals[${i}]`);
+    if (!res.ok) return res;
   }
-  if (value.machines !== undefined && value.machines !== null) {
-    if (!Array.isArray(value.machines)) return fail(`hc ls: machines must be an array, got ${describe(value.machines)}`);
-    for (const [i, m] of value.machines.entries()) {
+  const machines = (value as Record<string, unknown>).machines; // decodeHcLsEntries checked that value is an object
+  if (machines !== undefined && machines !== null) {
+    if (!Array.isArray(machines)) return fail(`hc ls: machines must be an array, got ${describe(machines)}`);
+    for (const [i, m] of machines.entries()) {
       if (!isRecord(m)) return fail(`hc ls: machines[${i}] must be an object, got ${describe(m)}`);
       const err = checkFields(m, MACHINE_FIELDS, `hc ls: machines[${i}]`);
       if (err) return fail(err);
@@ -205,17 +223,22 @@ export function decodeHcRunResult(value: unknown): Decoded<HcRunResult> {
   return { ok: true, value: value as HcRunResult };
 }
 
-/** Parses raw `hc` stdout and decodes it. Returns null for empty, non-JSON or malformed output. */
-export function parseHcJson<T>(raw: string, decode: (value: unknown) => Decoded<T>): T | null {
+/** Parses raw `hc` stdout and decodes it, saying why when it cannot (empty, not JSON, or a contract violation). */
+export function parseHcOutput<T>(raw: string, decode: (value: unknown) => Decoded<T>): Decoded<T> {
   const trimmed = raw.trim();
-  if (!trimmed) return null;
+  if (!trimmed) return fail("empty output");
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
-  } catch {
-    return null;
+  } catch (err) {
+    return fail(`not JSON (${err instanceof Error ? err.message : String(err)})`);
   }
-  const res = decode(parsed);
+  return decode(parsed);
+}
+
+/** Parses raw `hc` stdout and decodes it. Returns null for empty, non-JSON or malformed output. */
+export function parseHcJson<T>(raw: string, decode: (value: unknown) => Decoded<T>): T | null {
+  const res = parseHcOutput(raw, decode);
   return res.ok ? res.value : null;
 }
 

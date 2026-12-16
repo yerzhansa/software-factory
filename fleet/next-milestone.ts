@@ -30,7 +30,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { decodeHcLs, decodeHcRunResult, decodeOr, type HcRunResult, type HcTerminal } from "./hc-contract.ts";
+import { decodeHcLs, decodeHcRunResult, decodeOr, parseHcOutput, type HcRunResult, type HcTerminal } from "./hc-contract.ts";
 import { resolveStatePath, updateStateFile, withFileLock, type Lane } from "./state.ts";
 import {
   USER_WORKSPACES_PATH,
@@ -197,26 +197,53 @@ function cleanupTerminal(address: string): void {
   hcSafe(["rm", address], 15_000);
 }
 
-function findExistingLiveMilestoneTerminal(slug: string): HcTerminal | null {
-  const labeled = decodeOr(hcSafe(["ls", "--json", "--label", `milestone=${slug}`], 10_000), decodeHcLs, null);
-  const labeledTerms = labeled ? labeled.terminals.filter((t) => t.state !== "finished") : [];
+type GuardLs = { kind: "ok"; terminals: HcTerminal[] } | { kind: "unavailable" } | { kind: "invalid"; error: string };
+
+/**
+ * `hc ls --json` for the duplicate guard. hc not runnable (missing, non-zero
+ * exit, timeout) is "unavailable", which keeps the old behavior (nothing live).
+ * Any decode failure, including ONE undecodable entry, is "invalid": a skipped
+ * entry could be the duplicate, so the caller refuses to launch.
+ */
+function hcLsForGuard(args: string[]): GuardLs {
+  let out: string;
+  try {
+    out = execFileSync("hc", args, { encoding: "utf8", timeout: 10_000 });
+  } catch {
+    return { kind: "unavailable" };
+  }
+  const res = parseHcOutput(out, decodeHcLs);
+  return res.ok ? { kind: "ok", terminals: res.value.terminals } : { kind: "invalid", error: res.error };
+}
+
+type DuplicateGuard = { ok: true; existing: HcTerminal | null } | { ok: false; error: string };
+
+function guardRefusal(milestone: string | undefined, error: string): string {
+  return `duplicate guard cannot read hc ls --json (${error}); refusing to launch milestone "${milestone}"`;
+}
+
+function findExistingLiveMilestoneTerminal(slug: string): DuplicateGuard {
+  const labeled = hcLsForGuard(["ls", "--json", "--label", `milestone=${slug}`]);
+  if (labeled.kind === "invalid") return { ok: false, error: labeled.error };
+  const labeledTerms = labeled.kind === "ok" ? labeled.terminals.filter((t) => t.state !== "finished") : [];
   const [firstLabeled] = labeledTerms;
-  if (firstLabeled) return firstLabeled;
+  if (firstLabeled) return { ok: true, existing: firstLabeled };
 
   // Fallback: match by deterministic name prefix in case labels were stripped or mocked
-  const all = hcSafe(["ls", "--json"], 10_000);
-  const allTerms = decodeOr(all, decodeHcLs, null)?.terminals ?? [];
+  const all = hcLsForGuard(["ls", "--json"]);
+  if (all.kind === "invalid") return { ok: false, error: all.error };
+  const allTerms = all.kind === "ok" ? all.terminals : [];
   const fleetPrefix = `fleet-${slugify(slug, 20)}-`;
   const specPrefix = `spec-${slugify(slug, 21)}-`;
-  return (
+  const existing =
     allTerms.find(
       (t) =>
         t.state !== "finished" &&
         (t.labels?.milestone === slug ||
           (typeof t.name === "string" &&
             (t.name.startsWith(fleetPrefix) || t.name.startsWith(specPrefix)))),
-    ) || null
-  );
+    ) || null;
+  return { ok: true, existing };
 }
 
 function keepInHerdrApp(terminalAddr: string): boolean {
@@ -434,7 +461,9 @@ async function main(): Promise<void> {
 
   if (values["dry-run"]) {
     if (!values["skip-governor"]) checkGovernor();
-    const existing = findExistingLiveMilestoneTerminal(slug);
+    const guard = findExistingLiveMilestoneTerminal(slug);
+    if (!guard.ok) fail(guardRefusal(values.milestone, guard.error), 1);
+    const existing = guard.existing;
     if (existing) {
       fail(`milestone "${values.milestone}" already has a live hc terminal: ${existing.address || existing.name}`, 1);
     }
@@ -467,7 +496,9 @@ async function main(): Promise<void> {
       if (!gov.ok) return gov;
     }
 
-    const existing = findExistingLiveMilestoneTerminal(slug);
+    const guard = findExistingLiveMilestoneTerminal(slug);
+    if (!guard.ok) return { ok: false, code: 1, message: guardRefusal(values.milestone, guard.error) };
+    const existing = guard.existing;
     if (existing) {
       return {
         ok: false,

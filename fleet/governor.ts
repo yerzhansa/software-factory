@@ -16,7 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { decodeHcLs, parseHcJson } from "./hc-contract.ts";
+import { decodeHcLsEntries, decodeHcTerminal, parseHcOutput } from "./hc-contract.ts";
 
 /** The fields of `fleet/governor.json` (tracked in this repo) that this script reads. */
 type GovernorConfig = { limits: { ramMaxUsedPct: number; diskMinFreeGB: number; maxConcurrentLanes?: number } };
@@ -61,18 +61,34 @@ function getRamUsedPct(): number {
   return Number(((used / totalBytes) * 100).toFixed(1));
 }
 
-function getLiveHcAgentCount(): number {
+/**
+ * Live hc worker lanes. Three outcomes:
+ *   - hc not runnable (missing, non-zero exit, timeout): 0 and no error, as before;
+ *   - the whole `hc ls --json` reply unusable (empty, not JSON, wrong top-level
+ *     shape): an error, which makes the governor fail closed (CRITICAL);
+ *   - otherwise each entry is decoded on its own and an odd entry is skipped,
+ *     so one bad entry never hides the other lanes.
+ */
+function getLiveHcAgentCount(): { count: number; error: string | null } {
+  let raw: string;
   try {
-    const raw = execFileSync("hc", ["ls", "--json"], {
+    raw = execFileSync("hc", ["ls", "--json"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 5_000,
-    }).trim();
-    if (!raw) return 0;
-    // Malformed or contract-breaking JSON counts as 0, as a parse error always did.
-    const terms = parseHcJson(raw, decodeHcLs)?.terminals ?? [];
-    const selfId = process.env.HC_TERMINAL_ID || "";
-    return terms.filter((t) => {
+    });
+  } catch {
+    return { count: 0, error: null };
+  }
+  const entries = parseHcOutput(raw, decodeHcLsEntries);
+  if (!entries.ok) return { count: 0, error: `hc ls --json contract violation: ${entries.error}` };
+  const terms = entries.value.flatMap((entry) => {
+    const res = decodeHcTerminal(entry);
+    return res.ok ? [res.value] : [];
+  });
+  const selfId = process.env.HC_TERMINAL_ID || "";
+  return {
+    count: terms.filter((t) => {
       if (!t || t.state === "finished") return false;
       if (selfId && t.address === selfId) return false;
       if (NON_WORKER_TEMPLATES.has(String(t.template || "").toLowerCase())) return false;
@@ -84,10 +100,9 @@ function getLiveHcAgentCount(): number {
         Boolean(t.template) ||
         (Boolean(t.name) && AGENT_BINARIES.has(String(t.agent || "").toLowerCase()));
       return isWorker;
-    }).length;
-  } catch {
-    return 0;
-  }
+    }).length,
+    error: null,
+  };
 }
 
 function pauseNewestFleetContainer(): string | null {
@@ -108,13 +123,15 @@ function pauseNewestFleetContainer(): string | null {
 
 const ramUsedPct = getRamUsedPct();
 const diskFreeGB = getDiskFreeGB(targetCwd);
-const liveAgents = getLiveHcAgentCount();
+const { count: liveAgents, error: hcError } = getLiveHcAgentCount();
 const maxConcurrentLanes = Number(process.env.FLEET_MAX_LANES || config.limits.maxConcurrentLanes || 6);
 
 const ramCritical = ramUsedPct >= config.limits.ramMaxUsedPct;
 const diskCritical = diskFreeGB < config.limits.diskMinFreeGB;
 const lanesCritical = liveAgents >= maxConcurrentLanes;
-const critical = ramCritical || diskCritical || lanesCritical;
+// Fail closed: an unusable hc ls reply must not read as "no lanes running".
+const hcCritical = hcError !== null;
+const critical = ramCritical || diskCritical || lanesCritical || hcCritical;
 
 let action = "none";
 let pausedContainer: string | null = null;
@@ -137,6 +154,8 @@ const report = {
   liveAgents,
   maxConcurrentLanes,
   lanesCritical,
+  hcCritical,
+  hcError,
   action,
   neverDeletesWork: true,
 };

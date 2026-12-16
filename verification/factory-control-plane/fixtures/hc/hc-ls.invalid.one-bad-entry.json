@@ -1,0 +1,7 @@
+{
+  "terminals": [
+    { "address": "term-w1", "name": "demo-lane-1", "agent": "claude", "state": "live", "status": "working", "parent": "term-o1", "template": "developer" },
+    { "address": "term-w2", "name": "demo-lane-2", "agent": "codex", "state": "live", "status": "blocked", "labels": { "lane": "lane-2" } },
+    { "address": 17, "name": "demo-lane-3", "agent": "claude", "state": "live", "status": "working", "template": "developer" }
+  ]
+}
