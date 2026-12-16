@@ -262,6 +262,11 @@ function checkFleetViewTui(check: CheckFn): void {
     if (bad.run.status !== 0 || !bad.text.includes("[hc:term-w2]") || !/2 live · 0 shells/.test(bad.text) || unreadable(bad.text) !== "1" || bad.text.includes("hc unavailable")) {
       return `TUI with one bad hc ls entry: exit ${bad.run.status}\n${bad.text.slice(0, 1200)}`;
     }
+    // A `machines` field that is not an array is counted too (the old code used [] silently); terminals still show.
+    const machines = frame(JSON.stringify({ machines: "local", terminals: [{ address: "term-b2", name: "demo-lane-1", state: "live", status: "blocked" }] }));
+    if (!machines.text.includes("[hc:term-b2]") || unreadable(machines.text) !== "1" || machines.text.includes("hc unavailable")) {
+      return `TUI with a non-array machines field:\n${machines.text.slice(0, 1200)}`;
+    }
     // Wholly unusable reply: "hc unavailable", as before.
     const unusable = frame(fixture("hc-ls.invalid.terminals-not-array.json").text);
     if (!unusable.text.includes("hc unavailable") || unusable.text.includes("[hc:")) return `TUI with an unusable hc ls:\n${unusable.text.slice(0, 1200)}`;
