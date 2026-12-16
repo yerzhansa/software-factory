@@ -51,6 +51,9 @@ const sameList = (a: string[], b: string[]) => JSON.stringify(a) === JSON.string
 
 // ---- next-milestone: the `hc run --keep` launch ----
 
+/** `sent:false` with a `reason` whose `toString` is not a function: making it text throws. */
+const UNPRINTABLE_REASON = '{"address":"term-x1","first_message":{"sent":false,"reason":{"toString":1}}}';
+
 const NM_ARGS = ["--milestone", "M9: Demo", "--spec", "spec.md", "--cwd", "{work}", "--skip-governor", "--fleet", "demo"];
 
 function launch(run: string, script = "fleet/next-milestone.ts"): FakeHcRun {
@@ -61,20 +64,22 @@ function checkNextMilestone(check: CheckFn): void {
   check("NextMilestoneCleansUpUndeliveredLaunch", () => {
     // hc launched the --keep terminal but did not deliver the task: kill and remove hc's address, exit 2,
     // no lane, nothing docked. Unread drift (`name`, `where`, `turn`) and a non-string `reason` change nothing.
-    const cases: [string, string, string, string][] = [
+    // A `reason` that cannot become text (`toString` not callable) fails only the message, after the cleanup,
+    // as before (null: the message is not checked).
+    const cases: [string, string, string, string | null][] = [
       ["sent:false", fixture("hc-run.valid.not-delivered.json").text.replace("term-f6", "term-x1"), "fleet/next-milestone.ts", "agent not ready"],
       ["sent:false + unread drift", fixture("hc-run.invalid.not-delivered-unread-drift.json").text, "fleet/next-milestone.ts", "pane busy"],
       ["sent:false + other unread drift", '{"address":"term-x1","name":{"v":1},"turn":"3","first_message":{"sent":false,"reason":"pane busy"}}', "fleet/next-milestone.ts", "pane busy"],
       ["sent:false + reason as an object", fixture("hc-run.invalid.reason-object.json").text, "fleet/next-milestone.ts", "[object Object]"],
       ["sent:false + unread drift, through the .mjs shim", fixture("hc-run.invalid.not-delivered-unread-drift.json").text, "fleet/next-milestone.mjs", "pane busy"],
+      ["sent:false + a reason that cannot become text", UNPRINTABLE_REASON, "fleet/next-milestone.ts", null],
     ];
     for (const [label, reply, script, reason] of cases) {
       const run = launch(reply, script);
-      const wantErr = `failed to deliver prompt (${reason}); cleaned up terminal`;
       if (
         run.status !== 2 ||
         !sameList(hcCalls(run), ["run", "kill term-x1", "rm term-x1"]) ||
-        !run.stderr.includes(wantErr) ||
+        (reason !== null && !run.stderr.includes(`failed to deliver prompt (${reason}); cleaned up terminal`)) ||
         run.desktopCalls.some((c) => c.startsWith("herdr-app")) ||
         fleetAfter(run) !== null
       ) {
@@ -136,17 +141,19 @@ function checkSpecReviewLaunch(check: CheckFn): void {
     // Not delivered: read the screen, kill and remove hc's address, never wait, lane failed, exit 2.
     // The later wait/get answers say "idle": a run that misses the failure would clean up the --name instead.
     const later = { read: "demo screen", wait: '{"state":"live","status":"idle"}', get: '{"address":"term-x1","state":"live","status":"idle"}' };
-    const cases: [string, string, string][] = [
+    // A `reason` that cannot become text fails only the message, after the cleanup (null: not checked).
+    const cases: [string, string, string | null][] = [
       ["sent:false", '{"address":"term-x1","first_message":{"sent":false,"reason":"pane busy"}}', "pane busy"],
       ["sent:false + unread drift", fixture("hc-run.invalid.not-delivered-unread-drift.json").text, "pane busy"],
       ["sent:false + reason as an object", fixture("hc-run.invalid.reason-object.json").text, "[object Object]"],
+      ["sent:false + a reason that cannot become text", UNPRINTABLE_REASON, null],
     ];
     for (const [label, run, reason] of cases) {
       const r = review({ replies: { run, ...later } });
       if (
         r.status !== 2 ||
         !sameList(hcCalls(r), ["run", "read --lines 40 term-x1", "kill term-x1", "rm term-x1"]) ||
-        !r.stderr.includes(`hc did not deliver review prompt to term-x1 (${reason})`) ||
+        (reason !== null && !r.stderr.includes(`hc did not deliver review prompt to term-x1 (${reason})`)) ||
         fleetAfter(r)?.lanes[LANE]?.status !== "failed"
       ) {
         return `review with ${label}: ${show(r)}`;
