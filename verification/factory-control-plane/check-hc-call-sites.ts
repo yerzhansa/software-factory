@@ -191,6 +191,10 @@ function checkDuplicateGuard(check: CheckFn): void {
       // PR §5 #20: an entry that is not an object and not null refuses too. The old code launched on a falsy one in the
       // labeled reply (`labeledTerms[0]` was falsy) and on any one in the plain reply (no field matched).
       ["a falsy entry (0) in the labeled reply", { lsLabeled: lsOf(0), ls: VALID_EMPTY }],
+      // A truthy one in the labeled reply alone, with a clean plain reply: a guard that skipped it in the labeled
+      // query would fall through to the plain query, find nothing, and launch. The old code refused here, as a
+      // duplicate ("already has a live hc terminal: undefined").
+      ["a truthy entry (\"term-a1\") in the labeled reply", { lsLabeled: lsOf("term-a1"), ls: VALID_EMPTY }],
       ["a clean labeled reply and a falsy entry (false) in the plain reply", { lsLabeled: VALID_EMPTY, ls: lsOf(false) }],
       ["a clean labeled reply and a string entry in the plain reply", { lsLabeled: VALID_EMPTY, ls: lsOf("term-a1") }],
       ["a clean labeled reply and a number entry in the plain reply", { lsLabeled: VALID_EMPTY, ls: lsOf(5) }],
