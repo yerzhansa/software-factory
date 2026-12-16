@@ -8,7 +8,7 @@ description: "Formally verify the Factory v3 hc control plane (fleet/state.ts, f
 
 # Verify Factory Control Plane
 
-Formally checks the Factory v3 `hc` (`herdr-core`) control plane across three small modular TLA+ models (TLC `1.7.4` on Java `temurin-25`, each finishing in <1 second and ≤35 states) plus bounded generated-input checks directly against the real JavaScript parser functions.
+Formally checks the Factory v3 `hc` (`herdr-core`) control plane across six small modular TLA+ models (TLC `1.7.4` on Java `temurin-25`; each of the 45 property runs takes under 1 second, over 19 to 1,116 distinct states) plus bounded generated-input checks that run the real code: parser functions, the `hc` JSON contract, and every `hc` call site end to end with a fake `hc`.
 
 ## Sync Commit & Coverage Record
 
@@ -23,7 +23,7 @@ Formally checks the Factory v3 `hc` (`herdr-core`) control plane across three sm
 | `verification/factory-control-plane/VerificationGateAndMessaging.tla` (+ `.cfg`, `.view.ts`) | `fleet/state.ts` (`set-gate`, `checkReadyToMerge`), `.claude/skills/fleet/SKILL.md`, `.claude/skills/coordinator/SKILL.md` | No premature ready-to-merge on single or umbrella PRs; repair pushes invalidate old-SHA passes; peer chat bounded to `MAX_PEER_TURNS=3` then escalates; fresh reviewers stay strictly isolated from builders. |
 | `verification/factory-control-plane/MilestoneHandoff.tla` (+ `.cfg`, `.view.ts`) | `fleet/next-milestone.ts` (`buildAgentName`, `matchWorkspaceByPath`, `findExistingLiveMilestoneTerminal`, `cleanupTerminal`, `checkGovernorResult`, `main`); `fleet/governor.ts` (`getLiveHcAgentCount` and its critical check); `fleet/governor.json` (`limits.maxConcurrentLanes`); `fleet/workspaces.json` (`gitAllowed`) | Serialized milestone launches check the resource governor (RAM, disk, and `maxConcurrentLanes`), block `spec-pr` on `gitAllowed: false` personal workspaces via either `--workspace` or `--cwd`, clean up `--outlive-parent --keep` terminals on prompt-delivery failure, and allow at most one live orchestrator per milestone. |
 | `verification/factory-control-plane/SpecReviewLifecycle.tla` (+ `.cfg`, `.view.ts`) | `fleet/spec-review.ts` (`buildReviewerName`, `findLiveReviewers`, `cleanupTerminal`, `setLane`, `review`); `.claude/skills/spec-pr/SKILL.md` (exit-code & resume handling in "3. Review rounds") | Spec-review rounds respect `MAX_ROUNDS`, never overwrite a completed `round-<n>.md`, clean up `hc` terminals on completion/error/unblocking, keep at most one live reviewer per PR, clear stale `blocked` questions, resume blocked rounds cleanly without `--name` collisions, and avoid protocol deadlocks. |
-| `verification/factory-control-plane/check-parsers.ts` (+ `check-hc-call-sites.ts`, `fixtures/hc/*.json`, `hc-fixtures.ts`, `fake-hc.ts`) | `fleet/spec-review.ts` (`readReport`, `missingFromSpec`, `buildReviewerName`, `findLiveReviewers`); `fleet/next-milestone.ts` (`buildAgentName`, `slugify`, `findExistingLiveMilestoneTerminal`); `fleet/hc-contract.ts` (`decodeHcLs`, `decodeHcLsFor`, `decodeHcGet`, `decodeHcWait`, `decodeHcRunResult`, `parseHcJson`); `fleet/state.ts` (`updateStateFile` NonEmpty guard, `reconcileFleet`, gates); `fleet/governor.ts` (`getLiveHcAgentCount`, `--enforce`); `herdr-plugin/bin/fleet-view-tui.ts` (`getHcSnapshot`) | Generated-input checks on the real code (no static RegExp verifier exists): valid `hc --name` syntax, clean reports pass, high-confidence `P0`/`P1` findings never false-pass (with or without severity labels or leading pipes), and shorthand ranges (`B1–B3`, `B1-B3`, `B1 to B3`) never mask missing ADR coverage. Fixture-backed `hc` JSON contract: valid payloads decode, malformed ones are rejected. Each `hc ls` call site, end to end with a fake `hc`: an unusable reply makes the governor fail closed (never `docker pause`), the duplicate guard refuse, reconcile skip with `hcError`, the TUI say "hc unavailable"; one entry with a broken read field is counted (governor), refused (guard), skipped whole (reconcile) or skipped alone (spec-review, TUI); drift in an unread field changes nothing. `updateStateFile(fn, "")` is rejected; `null` falls back. |
+| `verification/factory-control-plane/check-parsers.ts` (+ `check-hc-call-sites.ts`, `check-hc-reply-sites.ts`, `fixtures/hc/*.json`, `hc-fixtures.ts`, `fake-hc.ts`) | `fleet/spec-review.ts` (`readReport`, `missingFromSpec`, `buildReviewerName`, `findLiveReviewers`, `review` launch and wait loop); `fleet/next-milestone.ts` (`buildAgentName`, `slugify`, `findExistingLiveMilestoneTerminal`, `main` launch); `fleet/hc-contract.ts` (`decodeHcLs`, `decodeHcLsFor`, `decodeHcGet`, `decodeHcWait`, `decodeHcRunResult`, `decodeHcFields`, `readHcLaunch`, `parseHcJson`); `fleet/state.ts` (`updateStateFile` NonEmpty guard, `reconcileFleet`, gates); `fleet/governor.ts` (`getLiveHcAgentCount`, `--enforce`); `herdr-plugin/bin/fleet-view-tui.ts` (`getHcSnapshot`, `fetchBlockedDetail`) | Generated-input checks on the real code (no static RegExp verifier exists): valid `hc --name` syntax, clean reports pass, high-confidence `P0`/`P1` findings never false-pass (with or without severity labels or leading pipes), and shorthand ranges (`B1–B3`, `B1-B3`, `B1 to B3`) never mask missing ADR coverage. Fixture-backed `hc` JSON contract: valid payloads decode, malformed ones are rejected. Each `hc ls` call site, end to end with a fake `hc`: an unusable reply makes the governor fail closed (never `docker pause`), the duplicate guard refuse, reconcile skip with `hcError`, the TUI say "hc unavailable"; one entry with a broken read field is counted (governor), refused (guard), skipped whole (reconcile) or skipped alone (spec-review, TUI); drift in an unread field changes nothing. Each `hc run` / `hc get` / `hc wait` call site, end to end: drift in fields it never reads gives the same decision as the untyped code (a readable `first_message.sent: false` always kills and removes hc's address; the spec-review wait loop keeps its blocked, timeout and resume decisions; the TUI keeps the blocked detail). `updateStateFile(fn, "")` is rejected; `null` falls back. |
 
 ## Step 1: Check Whether Your Change Touches Verified Code
 
@@ -50,7 +50,7 @@ Also inspect working-tree edits (`git status --short`) and check whether any cov
 
 ## Step 2: Run the Verification
 
-One command runs all six TLA+ models (pinned to `tla2tools@1.7.4` on `java@temurin-25`, `-workers 1 -fp 0 -lncheck final`) and the real JS parser property checks (~14 seconds total):
+One command runs all six TLA+ models (pinned to `tla2tools@1.7.4` on `java@temurin-25`, `-workers 1 -fp 0 -lncheck final`) and the real JS parser, contract and call-site checks (about 65 seconds: 45 TLC runs at about 0.55 seconds each, then about 40 seconds of checks that start the real scripts):
 
 ```bash
 node ~/.software-factory/verification/factory-control-plane/verify.ts
@@ -68,7 +68,7 @@ node ~/.software-factory/verification/factory-control-plane/verify.ts --model Sp
 node ~/.software-factory/verification/factory-control-plane/verify.ts --parsers-only
 ```
 
-- Exit code `0`: all 31 checks (25 TLA+ safety/liveness/deadlock checks + 6 real JS parser properties) passed.
+- Exit code `0`: all 74 checks (45 TLA+ safety/liveness/deadlock properties + 29 real JS parser, contract and call-site checks) passed.
 - Exit code `1`: one or more invariants, temporal properties, or parser checks failed.
 - Exit code `2`: tool setup or TLA+ syntax error (verify `mise` has `java@temurin-25` and `tla2tools@1.7.4`, or set `JAVA` and `TLA2TOOLS`).
 
@@ -77,12 +77,15 @@ node ~/.software-factory/verification/factory-control-plane/verify.ts --parsers-
 Always inspect every TLA+ result using the pstack **`/statechart`** skill against the `.tla`, `.cfg`, and `.view.ts` files in `verification/factory-control-plane/`:
 
 - `StateStore.tla` / `StateStore.cfg` / `StateStore.view.ts`
+- `MultiFleetStore.tla` / `MultiFleetStore.cfg` / `MultiFleetStore.view.ts`
+- `SlotLock.tla` / `SlotLock.cfg` / `SlotLock.view.ts`
+- `VerificationGateAndMessaging.tla` / `VerificationGateAndMessaging.cfg` / `VerificationGateAndMessaging.view.ts`
 - `MilestoneHandoff.tla` / `MilestoneHandoff.cfg` / `MilestoneHandoff.view.ts`
 - `SpecReviewLifecycle.tla` / `SpecReviewLifecycle.cfg` / `SpecReviewLifecycle.view.ts`
 
-`/statechart` translates every violated invariant, temporal property, or deadlock into its shortest counterexample path in plain words, and draws the full Mermaid statechart when all rules hold (all three models stay at 19–35 states).
+`/statechart` translates every violated invariant, temporal property, or deadlock into its shortest counterexample path in plain words, and draws the full Mermaid statechart when all rules hold (the six models have 19 to 1,116 distinct states).
 
-## Properties Proved (All 6 Models + 6 Parser Checks)
+## Properties Proved (All 6 Models: 45 Properties; 29 Parser and Call-Site Checks)
 
 ### StateStore (`31` distinct states)
 - **`TypeOK` & `NoDeadlock`** — Locked temp-file `renameSync` keeps `fleet/state.json` schema-valid and allows all writers to finish.
@@ -91,11 +94,33 @@ Always inspect every TLA+ result using the pstack **`/statechart`** skill agains
 - **`AnsweredQuestionNeverResurrects`** — Once `state.ts answer` clears a question, no concurrent writer brings it back.
 - **`AnsweredCountMonotonic`** — `answeredCount` never decreases after `state.ts answer` increments it.
 
+### MultiFleetStore (`76` distinct states)
+- **`TypeOK` & `NoDeadlock`** — Per-fleet state files stay schema-valid and every writer finishes.
+- **`ReconcileNeverKillsLiveLane`** — `reconcile` never marks a lane with a live `hc` terminal stale.
+- **`IndependentFleetLocks`** — A second fleet never interferes with the first fleet's lock or state.
+- **`StaleOnlyAfterRunning`** — `reconcile` marks a lane stale only if that lane existed.
+- **`DeadLaneEventuallyReconciled`** *(liveness)* — A lane recorded as running whose terminal is gone is eventually marked stale.
+
+### SlotLock (`356` distinct states)
+- **`TypeOK` & `NoDeadlock`** — The slot table stays schema-valid and no waiter deadlocks.
+- **`BoundedConcurrency`** — At most 2 live workers hold heavy slots at once.
+- **`NoSlotStealing`** — Every live holder is still the recorded owner of its slot, with a matching token.
+- **`DistinctLiveSlots`** — Two live holders never share a slot.
+- **`AllLiveWorkersEventuallyFinish`** *(liveness)* — Even when a holder is killed with SIGKILL, every other worker finishes.
+
+### VerificationGateAndMessaging (`1116` distinct states; the two liveness properties `116`)
+- **`TypeOK` & `NoDeadlock`** — Gate and message state stay valid and the protocol never deadlocks.
+- **`NoPrematureReady`** — A PR is never ready to merge unless every required gate passed at the current `headSha`.
+- **`SingleAndUmbrellaEquallyGated`** — Single PRs and umbrella PRs follow the same completeness rule.
+- **`PeerChatBounded`** — Peer-to-peer chat never exceeds `MAX_PEER_TURNS`.
+- **`ReviewerStrictlyIsolated`** — Fresh reviewers and verifiers stay isolated from builders.
+- **`PeerChatEventuallyTerminates`** & **`EventuallyReadyToMerge`** *(liveness)* — Peer chat always ends (resolved or escalated), and under fair gate runs a PR eventually becomes ready to merge.
+
 ### MilestoneHandoff (`35` distinct states)
 - **`TypeOK` & `NoDeadlock`** — Every milestone handoff attempt reaches a settled end state with `.launch.lock` released.
 - **`GovernorCheckedBeforeLaunch`** — Under default flags (no `--skip-governor`), no `hc` terminal starts without first passing `governor.ts --check`.
 - **`NamedPersonalBlocksSpecPr`** & **`CwdOnlyPersonalBlocksSpecPr`** — Personal workspaces with `gitAllowed: false` never launch `spec-pr`, whether selected by `--workspace` or `--cwd`.
-- **`NoOrphanedKeepTerminal`** — When `first_message.sent === false`, `next-milestone.ts` kills and removes its `--outlive-parent --keep` terminal before exiting `2`.
+- **`NoOrphanedKeepTerminal`** — When `first_message.sent === false`, `next-milestone.ts` kills and removes its `--outlive-parent --keep` terminal before exiting `2`. The model does not read the code: `::NextMilestoneCleansUpUndeliveredLaunch` checks the same rule on the real script, also when fields it never reads drift.
 - **`AtMostOneLiveOrchestrator`** — At most one live `hc` orchestrator runs for the same milestone at any time.
 - **`GovernorRespectsMaxLanes`** — `governor.ts --check` enforces `governor.json`'s `maxConcurrentLanes` under `.launch.lock` with no TOCTOU gap.
 
@@ -103,17 +128,18 @@ Always inspect every TLA+ result using the pstack **`/statechart`** skill agains
 - **`TypeOK` & `NoDeadlock`** — Every review path (including blocked → answer → resume) completes without deadlocking.
 - **`RoundBoundRespected`** — Review never launches past `MAX_ROUNDS` (4 in code, bounded to 2 here).
 - **`NoDuplicateReportOverwrite`** — A completed round's `round-<n>.md` is never overwritten.
-- **`NoLeakOnPassOrFindings`** & **`NoLeakOnDeliveryOrRunError`** — Normal completions, prompt-delivery failures, errors, and timeouts clean up their `hc` terminal.
+- **`NoLeakOnPassOrFindings`** & **`NoLeakOnDeliveryOrRunError`** — Normal completions, prompt-delivery failures, errors, and timeouts clean up their `hc` terminal. `::SpecReviewCleansUpUndeliveredReviewer` checks the delivery-failure cleanup on the real script.
 - **`AtMostOneLiveReviewer`** — At most one `spec-reviewer` terminal is live per PR across all rounds.
 - **`NoUnreapedFinishedOnExit`** & **`FinishedReviewerEventuallyReaped`** *(temporal property under resume fairness)* — Once a blocked reviewer is answered via `hc send` and finishes writing its report, re-running `--round <n>` reaps the terminal and parses its report (`term[r] = "finished"` is transient only until resumed, replacing the pre-fix unresumable leak check at `90bf5c5`).
 - **`NoStaleBlockedQuestion`** — Moving the review lane out of `blocked` clears the `NEEDS YOU` question atomically.
 - **`NoBlockedRetryNameCollision`** — Retrying `--round <n>` after exit `3` resumes the live terminal instead of failing on duplicate `hc --name`.
 
-### Real JS Parser Checks (`check-parsers.ts`, 23/23)
+### Real JS Parser Checks (`check-parsers.ts`, 29/29)
 - **`HcNameFormatValid`**, **`CleanReviewReportPasses`**, **`NoFalsePassOnLabeledP0P1Severity`**, **`NoFalsePassOnPipeLessGfmTable`**, **`RangeNotationNeverCountsAsCoverage`**, **`SlugifyBoundedAndNonEmpty`**, **`CheckReadyGateMatrixMatchesSkill`**, **`CarryGateRequiresPriorPassAndReason`**, **`ClampPlaywrightWorkersUnderConcurrency`**, **`NeedsYouSurfacesBlockedHcAndLanesWithoutDupes`**.
 - State paths: **`UpdateStateFileRejectsEmptyStatePath`**, **`NullStatePathFallsBackAsBefore`**, **`RegistryWorkspacesIgnoresNonObject`**.
-- `hc` JSON contract: **`HcJsonContractFixtures`**, **`HcStatusFromDecodedPayloads`**, **`HcParseFallsBackOnBadOutput`**, **`HcLsForChecksOnlyReadFields`**.
+- `hc` JSON contract: **`HcJsonContractFixtures`**, **`HcStatusFromDecodedPayloads`**, **`HcParseFallsBackOnBadOutput`**, **`HcLsForChecksOnlyReadFields`**, **`HcReplyReadersMatchOldReads`**.
 - `hc ls` call sites, end to end (`check-hc-call-sites.ts`): **`GovernorFailsClosedOnUnusableHcPayload`**, **`GovernorEnforceNeverPausesForHc`**, **`DuplicateGuardRefusesOnHcDecodeFailure`**, **`ReconcileSkipsOnUndecodableHcLs`**, **`SpecReviewKeepsReadableReviewers`**, **`FleetViewTuiSkipsUnreadableHcEntries`**.
+- `hc run` / `hc get` / `hc wait` call sites, end to end (`check-hc-reply-sites.ts`): **`NextMilestoneCleansUpUndeliveredLaunch`**, **`NextMilestoneRunReadsOnlyItsFields`**, **`SpecReviewCleansUpUndeliveredReviewer`**, **`SpecReviewProgressReadsOnlyItsFields`**, **`FleetViewTuiReadsOnlyStatusFromHcGet`**.
 
 ## Step 4: Tell a Real Bug from a Modeling Error
 
