@@ -2,9 +2,9 @@
 EXTENDS Naturals
 
 \* Models concurrent LOCKED read-modify-write updates to fleet/state.json across:
-\*   - fleet/spec-review.ts ready -> setQuestion -> updateStateFile (fleet/state.ts:57-120)
-\*   - fleet/state.ts set-lane -> updateStateFile (fleet/state.ts:57-120, 165-182)
-\*   - fleet/state.ts answer -> updateStateFile (fleet/state.ts:57-120, 200-210)
+\*   - fleet/spec-review.ts ready -> setQuestion -> updateStateFile (fleet/state.ts withFileLock + updateStateFile)
+\*   - fleet/state.ts set-lane -> updateStateFile (fleet/state.ts withFileLock + updateStateFile; CLI set-lane)
+\*   - fleet/state.ts answer -> updateStateFile (fleet/state.ts withFileLock + updateStateFile; CLI answer)
 \*
 \* Both scripts share `updateStateFile()` in fleet/state.ts, which acquires an
 \* exclusive POSIX mkdir lock (`${STATE_PATH}.lock`) before fs.readFileSync and
@@ -38,7 +38,7 @@ Init ==
   /\ ansPc = "idle"
   /\ ansSnap = [q2 |-> FALSE, lane |-> "none"]
 
-\* fleet/state.ts:57-88,111-114 (called by spec-review.ts:131-135) — acquire lock + readStateUnlocked
+\* fleet/state.ts withFileLock + readStateUnlocked (called by spec-review.ts setQuestion) — acquire lock + readStateUnlocked
 SpecReadyRead ==
   /\ lockOwner = "none"
   /\ specPc = "idle"
@@ -47,7 +47,7 @@ SpecReadyRead ==
   /\ specSnap' = [q1 |-> diskQ1, ans |-> diskAnswered, lane |-> diskLane]
   /\ UNCHANGED <<diskQ1, diskAnswered, diskQ2, diskLane, lanePc, laneSnap, ansPc, ansSnap>>
 
-\* fleet/state.ts:103-118 — atomic temp write + renameSync + release lock
+\* fleet/state.ts writeStateUnlocked — atomic temp write + renameSync + release lock
 SpecReadyWrite ==
   /\ lockOwner = "spec"
   /\ specPc = "read"
@@ -59,7 +59,7 @@ SpecReadyWrite ==
   /\ diskLane' = specSnap.lane
   /\ UNCHANGED <<specSnap, lanePc, laneSnap, ansPc, ansSnap>>
 
-\* fleet/state.ts:57-88,111-114 (set-lane) — acquire lock + readStateUnlocked
+\* fleet/state.ts withFileLock + readStateUnlocked (set-lane) — acquire lock + readStateUnlocked
 LaneSetRead ==
   /\ lockOwner = "none"
   /\ lanePc = "idle"
@@ -68,7 +68,7 @@ LaneSetRead ==
   /\ laneSnap' = [q1 |-> diskQ1, ans |-> diskAnswered, q2 |-> diskQ2]
   /\ UNCHANGED <<diskQ1, diskAnswered, diskQ2, diskLane, specPc, specSnap, ansPc, ansSnap>>
 
-\* fleet/state.ts:103-118,165-182 — atomic temp write + renameSync + release lock
+\* fleet/state.ts writeStateUnlocked (set-lane) — atomic temp write + renameSync + release lock
 LaneSetWrite ==
   /\ lockOwner = "lane"
   /\ lanePc = "read"
@@ -80,7 +80,7 @@ LaneSetWrite ==
   /\ diskQ2' = laneSnap.q2
   /\ UNCHANGED <<specPc, specSnap, laneSnap, ansPc, ansSnap>>
 
-\* fleet/state.ts:57-88,111-114 (answer --id q1) — acquire lock + readStateUnlocked
+\* fleet/state.ts withFileLock + readStateUnlocked (answer --id q1) — acquire lock + readStateUnlocked
 AnswerRead ==
   /\ lockOwner = "none"
   /\ ansPc = "idle"
@@ -89,7 +89,7 @@ AnswerRead ==
   /\ ansSnap' = [q2 |-> diskQ2, lane |-> diskLane]
   /\ UNCHANGED <<diskQ1, diskAnswered, diskQ2, diskLane, specPc, specSnap, lanePc, laneSnap>>
 
-\* fleet/state.ts:103-118,200-210 — atomic temp write + renameSync + release lock
+\* fleet/state.ts writeStateUnlocked (answer) — atomic temp write + renameSync + release lock
 AnswerWrite ==
   /\ lockOwner = "ans"
   /\ ansPc = "read"

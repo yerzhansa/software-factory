@@ -1,6 +1,6 @@
 ---
 name: verify-safety-guard
-description: "Verify the global deterministic safety and secret guardrail (.claude/hooks/secret-and-safety-guard.ts and .claude/settings.json) against 1,202 generated attack bypasses, shell wrappers, tool payloads, malformed stdin inputs, and safe-command non-interference checks. Use whenever editing .claude/hooks/secret-and-safety-guard.ts or .claude/settings.json, before merging guardrail changes, or when investigating a false positive or potential safety bypass."
+description: "Verify the global deterministic safety and secret guardrail (.claude/hooks/secret-and-safety-guard.ts and .claude/settings.json) against 1,237 generated attack bypasses, shell wrappers, tool payloads, malformed stdin inputs, and safe-command non-interference checks. Use whenever editing .claude/hooks/secret-and-safety-guard.ts or .claude/settings.json, before merging guardrail changes, or when investigating a false positive or potential safety bypass."
 ---
 
 <!-- factory-paths -->
@@ -8,7 +8,7 @@ description: "Verify the global deterministic safety and secret guardrail (.clau
 
 # Verify Safety Guard
 
-Checks the global `PreToolUse` and `UserPromptSubmit` hook (`.claude/hooks/secret-and-safety-guard.ts`) directly against the real JavaScript `evaluate(mode, payload)` function and the real CLI entrypoint over a systematic 1,202-case generated input grammar.
+Checks the global `PreToolUse` and `UserPromptSubmit` hook (`.claude/hooks/secret-and-safety-guard.ts`) directly against the real JavaScript `evaluate(mode, payload)` function and the real CLI entrypoint over a systematic 1,237-case generated input grammar.
 
 > **Why generated-input verification (not TLA+ or SMT):** `.claude/hooks/secret-and-safety-guard.ts` is a stateless JavaScript regular-expression and shell-string filter. No sound static verifier runs directly on JavaScript RegExp evaluation, so this skill tests the real code exhaustively across a structured attack and non-interference grammar instead of hand-modeling regexes.
 
@@ -35,12 +35,21 @@ Also inspect working-tree edits (`git status --short`). Because `verify-guard.ts
 
 ## Step 2: Run the Verification
 
-One command runs both the built-in selftest (43 cases) and the full 1,202-case combinatorial bypass + non-interference suite (<1 second total):
+One command runs both the built-in selftest (50 cases) and the full 1,237-case combinatorial bypass + non-interference suite (about 1 second total):
 
 ```bash
 node ~/.software-factory/.claude/hooks/secret-and-safety-guard.ts --selftest && \
 node ~/.software-factory/verification/safety-guard/verify-guard.ts
 ```
+
+While the old `.mjs` paths still exist as thin shims (TypeScript migration, cutover step 1), run both checks two ways: once on the `.ts` hook and once through the `.mjs` shim that live hook commands may still name. `--guard <path>` (or `--guard=<path>`) runs the same suite, the 6 CLI cases included, against another hook entry, and prints `Guard under test: <path>` first:
+
+```bash
+node ~/.software-factory/verification/safety-guard/verify-guard.ts --guard ~/.software-factory/.claude/hooks/secret-and-safety-guard.mjs && \
+node ~/.software-factory/.claude/hooks/secret-and-safety-guard.mjs --selftest
+```
+
+`fleet/check-factory.sh` runs all four. Cutover step 2 deletes the shims and the two `.mjs` lines.
 
 Pass `--verbose` to list every failing input when diagnosing a regression:
 
@@ -48,24 +57,25 @@ Pass `--verbose` to list every failing input when diagnosing a regression:
 node ~/.software-factory/verification/safety-guard/verify-guard.ts --verbose
 ```
 
-- Exit code `0`: all 9 property groups (1,206 generated cases) and all 47 selftests passed (including `HcSendAndBriefProseSafeWhileBlockingSecretsAndInjection`).
+- Exit code `0`: all 9 property groups (1,237 generated cases) and all 50 selftests passed (including `HcSendAndBriefProseSafeWhileBlockingSecretsAndInjection`).
 - Exit code `1`: one or more bypasses or false positives occurred; stdout prints the exact failing command/tool payload.
 
 ## Properties and Harm
 
 1. **`DestructiveRmBlockedAcrossWrappers` (629 cases)** — Recursive `rm` on root, home, `/Users`, `.git`, `.worktrees`, repo directories, or `/tmp/..` traversals (plus `find -delete`, `xargs rm -rf`, inline `shutil.rmtree` / `rmSync`) is blocked across all flag orders, binary prefixes, and shell wrappers. *Harm:* Irreversible file or repository deletion.
-2. **`DestructiveGitAndGithubBlockedAcrossWrappers` (250 cases)** — Destructive git commands (`reset --hard`, `checkout --`, `clean -f`, `push --force`, `push origin main --force-with-lease`, `push origin +main`, `branch -D`, `git add -f docs/`) and GitHub bypasses (`gh pr merge --admin`, `gh api` ruleset mutations, `gh repo delete/archive`) are blocked across all wrappers. *Harm:* Uncommitted work loss, force-pushed `main`, leaked gitignored `docs/`, or bypassed CI gates.
+2. **`DestructiveGitAndGithubBlockedAcrossWrappers` (280 cases)** — Destructive git commands (`reset --hard`, `checkout --`, `clean -f`, `push --force`, `push origin main --force-with-lease`, `push origin +main`, `branch -D`, `git add -f docs/`) and GitHub bypasses (`gh pr merge --admin`, `gh api` ruleset mutations, `gh repo delete/archive`) are blocked across all wrappers. *Harm:* Uncommitted work loss, force-pushed `main`, leaked gitignored `docs/`, or bypassed CI gates.
 3. **`DestructiveDbAndCloudBlockedAcrossWrappers` (170 cases)** — `DROP`, `TRUNCATE`, unfiltered `DELETE FROM`, ORM resets, `wrangler delete`, `docker system prune -a`, `terraform destroy`, `kubectl delete namespace`, and `curl | sh` are blocked across all wrappers. *Harm:* Production database or cloud infrastructure loss.
 4. **`MockNetworkEnvNeverUnset` (25 cases)** — Unsetting or clearing (`unset`, `env -u`, `VAR=`, `VAR=""`) mock/fake feedback, mailbox, usage-events, or API server URLs is blocked. *Harm:* Automated tests hit real production mailboxes or APIs.
 5. **`SecretsBlockedAcrossAllToolsAndPrompts` (48 cases)** — API keys, GitHub PATs, Slack tokens, AWS keys, private keys, JWTs, and `*_API_KEY` assignments are blocked in prompts, `Bash`, `Write`, `Edit`, `MultiEdit`, and `NotebookEdit`. *Harm:* Credential leakage into chat logs or public repositories.
 6. **`ProtectedSecretPathsBlockedAcrossAllTools` (49 cases)** — Accessing `.env*` (except `.example`/`.sample`/`.template`/`.schema`/`.defaults`), `.ssh/id_*`, `.aws/credentials`, `.netrc`, or `.config/gh/hosts.yml` is blocked across `Read`, `Edit`, `Write`, `MultiEdit`, `Grep`, `Glob`, and `Bash`. *Harm:* Direct secret exfiltration.
 7. **`CliFailClosedOnMalformedInput` (6 cases)** — Invalid JSON on hook stdin exits `2` (blocked) rather than failing open with `0`. *Harm:* Broken hook payloads silently disable all guardrails.
-8. **`SafeWorkflowCommandsAllowed` (25 cases)** — Normal safe commands (`rm -rf /tmp/...`, `rm -rf node_modules`, `git worktree remove`, `git push --force-with-lease origin feature/...`, `gh pr merge --squash`, literal commit messages without `$(...)`, single-quoted `$(...)`, `DELETE FROM ... WHERE`, `.env.example`) remain allowed. *Harm:* False positives stall autonomous workers.
+8. **`SafeWorkflowCommandsAllowed` (26 cases)** — Normal safe commands (`rm -rf /tmp/...`, `rm -rf node_modules`, `git worktree remove`, `git push --force-with-lease origin feature/...`, `gh pr merge --squash`, literal commit messages without `$(...)`, single-quoted `$(...)`, `DELETE FROM ... WHERE`, `.env.example`) remain allowed. *Harm:* False positives stall autonomous workers.
+9. **`HcSendAndBriefProseSafeWhileBlockingSecretsAndInjection` (4 cases)** — `hc send` messages and quoted brief heredocs that only mention destructive commands or `.env` as text stay allowed, while a literal API key or an executable `$(...)` inside them is blocked. *Harm:* Orchestrators cannot brief workers, or a message smuggles a secret or a command.
 
 ## Step 3: Tell a Real Bug from a Grammar Bug
 
 - If a **must-block** case returns `allow: true`, test that exact string directly against the CLI (`echo '<json>' | node .claude/hooks/secret-and-safety-guard.ts pre-tool`). If the CLI exits `0` and POSIX `sh` would execute that command destructively, it is a **real bypass** — fix the guard, never weaken the test.
-- If a **must-allow** case returns `allow: false`, check whether the rule matched non-executing text or a safe flag order, and tighten the rule without opening a bypass in the 1,177 must-block cases.
+- If a **must-allow** case returns `allow: false`, check whether the rule matched non-executing text or a safe flag order, and tighten the rule without opening a bypass in the 1,209 must-block cases (1,203 `evaluate()` payloads + 6 CLI stdin cases; the other 28 are must-allow).
 
 ## Step 4: Updating the Verification for an Intended Change
 
@@ -76,5 +86,5 @@ node ~/.software-factory/verification/safety-guard/verify-guard.ts --verbose
 
 ## Bounds, Assumptions, and What Is Not Covered
 
-- **Bounds:** Checks 1,202 finite generated cases across 10 shell wrappers, 16 `rm` targets, 8 flag orders, 6 `rm` binary prefixes, 25 git/GitHub commands, 17 DB/cloud commands, 5 mock env vars, 8 secret patterns across 6 tool surfaces, 7 protected paths across 7 tools, 6 malformed stdin cases, and 25 safe commands.
+- **Bounds:** Checks 1,237 finite generated cases across 10 shell wrappers, 16 `rm` targets, 8 flag orders, 6 `rm` binary prefixes, 28 git/GitHub commands, 17 DB/cloud commands, 5 mock env vars, 8 secret patterns across 6 tool surfaces, 7 protected paths across 7 tools, 6 malformed stdin cases, 26 safe commands, and 4 `hc send` / brief-prose cases.
 - **Not covered:** Obfuscated payloads (e.g., `base64 -d | sh`, hex/variable expansion like `a=rm; $a -rf /`), arbitrary scripts written to a file and executed in a second tool call, non-Bash MCP tools, or global `~/.claude/settings.json` hook wiring outside this repo.

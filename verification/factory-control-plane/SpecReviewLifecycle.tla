@@ -1,14 +1,14 @@
 ---- MODULE SpecReviewLifecycle ----
-\* Models fixed fleet/spec-review.ts review (lines 92-135, 200-330) and .claude/skills/spec-pr/SKILL.md (lines 45-68)
+\* Models fixed fleet/spec-review.ts (findLiveReviewers, setLane, review) and .claude/skills/spec-pr/SKILL.md ("3. Review rounds")
 \* across a bounded 2-round review loop (MAX_ROUNDS = 4 in code, bounded here to 2).
 \*
 \* Exact code mapping:
-\*   - findLiveReviewersForPr(number): cleans up any live reviewer from another round (spec-review.ts:233-239)
+\*   - findLiveReviewers(target): review() cleans up any live reviewer from another round
 \*   - sameRoundLive resume: re-attaches instead of spawning duplicate, accepts completed round-<r>.md
-\*     written by the resumed terminal, reads report, cleans up terminal, clears blocked question (spec-review.ts:234-328)
-\*   - setLane(): clears any stale blocked question whenever status /= "blocked" (spec-review.ts:119-128)
-\*   - report-exists guard when NOT resuming a live same-round terminal (spec-review.ts:241-243)
-\*   - first_message.sent === false / error / timeout -> cleanupTerminal + fail(2) (spec-review.ts:272-320)
+\*     written by the resumed terminal, reads report, cleans up terminal, clears blocked question (review(), sameRoundLive branch)
+\*   - setLane(): clears any stale blocked question whenever status /= "blocked" (spec-review.ts setLane)
+\*   - report-exists guard when NOT resuming a live same-round terminal (review(), report-exists check)
+\*   - first_message.sent === false / error / timeout -> cleanupTerminal + fail(2) (review(), delivery check + wait loop)
 
 EXTENDS FiniteSets, Naturals
 
@@ -36,20 +36,20 @@ Init ==
   /\ questionOpen = FALSE
   /\ overwroteReport = FALSE
 
-\* Next legal round caller may invoke per spec-pr/SKILL.md:53-58:
+\* Next legal round caller may invoke per the exit-code table in spec-pr/SKILL.md "3. Review rounds":
 \*   - start round 1 from idle
 \*   - retry same round after exit 2 (failed) or exit 3 (blocked, either before or after human answer)
 \*   - advance to round + 1 after exit 10 (findings) or exit 3 (blocked)
 EligibleFreshRound(r) ==
   /\ r \in Rounds
   /\ term[r] = "none"
-  /\ ~report[r]  \* spec-review.ts:241-243 rejects when no live same-round terminal and report exists
+  /\ ~report[r]  \* spec-review.ts review() report-exists check rejects when no live same-round terminal and report exists
   /\ \/ (script = "idle" /\ r = 1)
      \/ (script = "done_findings" /\ r = round + 1)
      \/ (script = "failed" /\ r = round)
      \/ (script = "exited_blocked" /\ r = round + 1)
 
-\* spec-review.ts:233-278 — cleans up any stale reviewer from other rounds, clears stale blocked question, starts round r
+\* spec-review.ts review() — cleans up any stale reviewer from other rounds, clears stale blocked question, starts round r
 StartDelivered(r) ==
   /\ EligibleFreshRound(r)
   /\ script' = "waiting"
@@ -60,7 +60,7 @@ StartDelivered(r) ==
   /\ questionOpen' = FALSE
   /\ UNCHANGED <<report, overwroteReport>>
 
-\* spec-review.ts:272-277 — first_message.sent === false -> cleanupTerminal + clear blocked question + fail(2)
+\* spec-review.ts review() — first_message.sent === false -> cleanupTerminal + clear blocked question + fail(2)
 StartDeliveryFailed(r) ==
   /\ EligibleFreshRound(r)
   /\ script' = "failed"
@@ -71,7 +71,7 @@ StartDeliveryFailed(r) ==
   /\ questionOpen' = FALSE
   /\ UNCHANGED <<report, overwroteReport>>
 
-\* spec-review.ts:234-251, 297-305 — re-running --round r while still blocked re-attaches without name collision, exits 3
+\* spec-review.ts review() (sameRoundLive + status === "blocked") — re-running --round r while still blocked re-attaches without name collision, exits 3
 ResumeStillBlocked(r) ==
   /\ r \in Rounds
   /\ script = "exited_blocked"
@@ -84,7 +84,7 @@ ResumeStillBlocked(r) ==
   /\ questionOpen' = TRUE
   /\ UNCHANGED <<round, report, overwroteReport>>
 
-\* spec-review.ts:234-251, 281-285, 323-332 — re-running --round r after human answered via hc send:
+\* spec-review.ts review() (sameRoundLive + alreadyComplete + readReport/cleanup) — re-running --round r after human answered via hc send:
 \* parses completed round-<r>.md, reaps terminal, clears blocked question, exits 0 (pass)
 ResumeFinishedPass(r) ==
   /\ r \in Rounds
@@ -99,7 +99,7 @@ ResumeFinishedPass(r) ==
   /\ questionOpen' = FALSE
   /\ UNCHANGED <<round, report, overwroteReport>>
 
-\* spec-review.ts:234-251, 281-285, 323-332 — re-running --round r after human answered via hc send:
+\* spec-review.ts review() (sameRoundLive + alreadyComplete + readReport/cleanup) — re-running --round r after human answered via hc send:
 \* parses completed round-<r>.md with P0/P1 findings, reaps terminal, clears blocked question, exits 10
 ResumeFinishedFindings(r) ==
   /\ r \in Rounds
@@ -114,7 +114,7 @@ ResumeFinishedFindings(r) ==
   /\ questionOpen' = FALSE
   /\ UNCHANGED <<round, report, overwroteReport>>
 
-\* spec-review.ts:293, 323-332 — reviewer passes, cleanupTerminal runs, setLane("done") clears blocked question
+\* spec-review.ts review() (report settled + readReport/cleanup/setLane) — reviewer passes, cleanupTerminal runs, setLane("done") clears blocked question
 ReviewPasses ==
   /\ script = "waiting"
   /\ term[round] = "working"
@@ -127,7 +127,7 @@ ReviewPasses ==
   /\ questionOpen' = FALSE
   /\ UNCHANGED round
 
-\* spec-review.ts:293, 323-332 — reviewer finds P0/P1, cleanupTerminal runs, setLane("running") clears blocked question
+\* spec-review.ts review() (report settled + readReport/cleanup/setLane) — reviewer finds P0/P1, cleanupTerminal runs, setLane("running") clears blocked question
 ReviewHasFindings ==
   /\ script = "waiting"
   /\ term[round] = "working"
@@ -140,7 +140,7 @@ ReviewHasFindings ==
   /\ questionOpen' = FALSE
   /\ UNCHANGED round
 
-\* spec-review.ts:306-322 — error / exit or idle without report / 60m timeout -> cleanupTerminal + clear blocked question + fail(2)
+\* spec-review.ts review() (error / finished / idle / timeout branches) — error / exit or idle without report / 60m timeout -> cleanupTerminal + clear blocked question + fail(2)
 ReviewErrorsOrTimesOut ==
   /\ script = "waiting"
   /\ term[round] = "working"
@@ -151,7 +151,7 @@ ReviewErrorsOrTimesOut ==
   /\ questionOpen' = FALSE
   /\ UNCHANGED <<round, report, overwroteReport>>
 
-\* spec-review.ts:297-305 — status === "blocked" -> docks in Herdr, atomically sets lane="blocked" + questionOpen, exits 3
+\* spec-review.ts review() (status === "blocked" branch) — status === "blocked" -> docks in Herdr, atomically sets lane="blocked" + questionOpen, exits 3
 ReviewBlocks ==
   /\ script = "waiting"
   /\ term[round] = "working"
@@ -162,7 +162,7 @@ ReviewBlocks ==
   /\ questionOpen' = TRUE
   /\ UNCHANGED <<round, report, overwroteReport>>
 
-\* spec-pr/SKILL.md:57 — human or author answers blocked reviewer via hc send; reviewer finishes and writes round-<r>.md,
+\* spec-pr/SKILL.md "3. Review rounds" (exit code 3) — human or author answers blocked reviewer via hc send; reviewer finishes and writes round-<r>.md,
 \* ready for the caller's resume call to reap it.
 AnswerBlockedReviewer(r) ==
   /\ r \in Rounds
@@ -191,7 +191,7 @@ Next ==
   \/ ReviewBlocks
   \/ Done
 
-\* Weak fairness on resume/reap actions reflects spec-pr/SKILL.md:57 ("re-run the same --round <n> command").
+\* Weak fairness on resume/reap actions reflects spec-pr/SKILL.md "3. Review rounds", exit code 3 ("re-run the same --round <n> command").
 Spec ==
   /\ Init
   /\ [][Next]_vars

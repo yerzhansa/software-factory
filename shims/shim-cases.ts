@@ -246,7 +246,8 @@ export const SHIM_CASES: ShimSpec[] = [
       // The full guard suite against the hook's .mjs shim (evaluate + CLI cases through the shim).
       {
         steps: [{ args: ["--guard", "{repo}/.claude/hooks/secret-and-safety-guard.mjs"] }],
-        expect: /Failures: 0/,
+        // Positive proof that the shim (not the default .ts) was the guard under test.
+        expect: /Guard under test: .*secret-and-safety-guard\.mjs[\s\S]*Failures: 0/,
         expectStatus: 0,
         timeoutMs: 600_000,
       },

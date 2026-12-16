@@ -16,16 +16,18 @@ echo "[1/8] TypeScript strict typecheck (tsc --noEmit)..."
 echo "tsc --noEmit: OK"
 
 echo ""
-echo "[2/8] Formal verification (6 TLA+ models + parser and hc contract checks)..."
+echo "[2/8] Formal verification (6 TLA+ models + parser, hc contract and fail-closed checks)..."
 node "$FACTORY/verification/factory-control-plane/verify.ts"
 
 echo ""
-echo "[3/8] Safety guard combinatorial verifier (1,200+ cases)..."
+echo "[3/8] Safety guard combinatorial verifier (1,237 cases: .ts hook, then through the .mjs shim)..."
 node "$FACTORY/verification/safety-guard/verify-guard.ts"
+node "$FACTORY/verification/safety-guard/verify-guard.ts" --guard "$FACTORY/.claude/hooks/secret-and-safety-guard.mjs"
 
 echo ""
-echo "[4/8] Safety guard built-in selftest..."
+echo "[4/8] Safety guard built-in selftest (.ts and .mjs shim)..."
 node "$FACTORY/.claude/hooks/secret-and-safety-guard.ts" --selftest
+node "$FACTORY/.claude/hooks/secret-and-safety-guard.mjs" --selftest
 
 echo ""
 echo "[5/8] Heavy slot-lock selftest..."
