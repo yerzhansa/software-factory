@@ -618,10 +618,19 @@ check("HcReplyReadersMatchOldReads", () => {
     ...reasons.map((reason) => ({ address: "term-x1", name: 5, first_message: { sent: false, reason } })),
     { address: "term-x1", first_message: { sent: "no" } },
     { address: "term-x1", first_message: "sent" },
+    // Only `sent === false` is a failed delivery: no `sent`, or another falsy `sent`, is delivered, as before.
+    { address: "term-x1", first_message: {} },
+    { address: "term-x1", first_message: { sent: null, reason: "pane busy" } },
+    { address: "term-x1", first_message: { sent: 0 } },
+    { address: "term-x1", first_message: { sent: "" } },
     { address: "", first_message: { sent: true } },
     { first_message: { sent: false } },
     {},
     { raw: "not json" },
+    // A reply that is not an object: delivered, no address (PR §5 #7 (b): the old code crashed on null).
+    null,
+    [],
+    5,
   ];
   for (const reply of replies) {
     let got: ReturnType<typeof readHcLaunch>;

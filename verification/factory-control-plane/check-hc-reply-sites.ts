@@ -8,6 +8,10 @@
  * exactly as the untyped code did. The `*-unread-drift` fixtures change at least
  * two unread fields each.
  *
+ * The accepted differences from the untyped code are pinned here too: a JSON
+ * `null` reply (PR §5 #7 (b)) and `hc read` screen text that is JSON (PR §5 #18).
+ * On both, the old code crashed before its cleanup.
+ *
  * Two checks are the code-level side of TLA+ properties:
  *   - NextMilestoneCleansUpUndeliveredLaunch: MilestoneHandoff::NoOrphanedKeepTerminal
  *     (`first_message.sent === false` -> kill and remove hc's address, exit 2, no lane);
@@ -98,6 +102,10 @@ function checkNextMilestone(check: CheckFn): void {
       ["sent:true + unread drift (the not-delivered fixture's fields)", '{"address":"term-x1","name":5,"where":{"machine":"local"},"first_message":{"sent":true}}'],
       ["sent as a string", '{"address":"term-x1","first_message":{"sent":"no"}}'],
       ["first_message as a string", '{"address":"term-x1","first_message":"sent"}'],
+      // Only `sent === false` is a failed delivery: no `sent`, or another falsy `sent`, is delivered, as before.
+      ["first_message without sent", '{"address":"term-x1","first_message":{}}'],
+      ["sent:null", '{"address":"term-x1","first_message":{"sent":null,"reason":"pane busy"}}'],
+      ["sent:0", '{"address":"term-x1","first_message":{"sent":0}}'],
     ];
     for (const [label, reply] of cases) {
       const run = launch(reply);
@@ -113,6 +121,29 @@ function checkNextMilestone(check: CheckFn): void {
         return `launch with ${label}: ${show(run)}`;
       }
     }
+    // A reply that is not an object is delivered with no address, as a text reply always was: the lane, the
+    // dock and the output use the --name (the agent name). PR §5 #7 (b): on JSON null the old code crashed
+    // (exit 2, no cleanup, no lane), which left the --keep terminal running.
+    for (const [label, reply] of [
+      ["JSON null", "null"],
+      ["a JSON array", "[]"],
+    ] as [string, string][]) {
+      const run = launch(reply);
+      const agentName = /"agentName": "([^"]+)"/.exec(run.stdout)?.[1] ?? "";
+      const lane = fleetAfter(run)?.lanes["m9-demo"];
+      if (
+        run.status !== 0 ||
+        !/^fleet-m9-demo-[a-z0-9]+$/.test(agentName) ||
+        !sameList(hcCalls(run), ["run"]) ||
+        !run.hcCalls.some((c) => c.startsWith("run ") && c.includes(` --name ${agentName} `)) ||
+        !run.stdout.includes(`"address": "${agentName}"`) ||
+        lane?.status !== "running" ||
+        lane?.terminal !== agentName ||
+        !run.desktopCalls.some((c) => c.startsWith("herdr-app") && c.includes(`"terminal":"${agentName}"`))
+      ) {
+        return `launch with ${label}: ${show(run)}`;
+      }
+    }
     return null;
   });
 }
@@ -123,6 +154,9 @@ const SPEC_FILES = { "specs/001-demo/spec.md": "# Demo spec\n" };
 const SR_ARGS = ["review", "--spec", "{work}/specs/001-demo", "--local", "--round", "1", "--fleet", "demo"];
 const LANE = "spec-local-001-demo";
 const DELIVERED = '{"address":"term-r1","first_message":{"sent":true}}';
+const DELIVERED_X1 = '{"address":"term-x1","first_message":{"sent":true}}';
+/** The reviewer's --name (spec-review's hc name for spec 001-demo, round 1). */
+const REVIEWER = "spec-rev-001-demo-r1";
 const PASS_REPORT = "**Verdict:** `PASS`\n| ID | Sev | Conf | Loc | Issue | Fix |\n|---|---|---|---|---|---|\n";
 
 function review(opts: Partial<FakeHcOptions>): FakeHcRun {
@@ -165,8 +199,46 @@ function checkSpecReviewLaunch(check: CheckFn): void {
     if (r.status !== 2 || !sameList(hcCalls(r), want) || !r.stderr.includes("reviewer term-x1 stopped (idle) without writing")) {
       return `review with sent:true + unread drift: ${show(r)}`;
     }
-    return null;
+    // `hc run` prints JSON null: delivered with no address, so the loop waits on, reads and cleans up the
+    // --name. PR §5 #7 (b): the old code crashed here (lane failed, exit 2) and left the reviewer running.
+    const nul = review({ replies: { run: "null", ...later } });
+    const byName = ["run", `wait --json --timeout 180 ${REVIEWER}`, `get ${REVIEWER} --json`, `read --lines 40 ${REVIEWER}`, `kill ${REVIEWER}`, `rm ${REVIEWER}`];
+    if (nul.status !== 2 || !sameList(hcCalls(nul), byName) || !nul.stderr.includes(`reviewer ${REVIEWER} stopped (idle) without writing`) || fleetAfter(nul)?.lanes[LANE]?.status !== "failed") {
+      return `review with hc run JSON null: ${show(nul)}`;
+    }
+    return checkHcReadScreen();
   });
+}
+
+/**
+ * `hc read` (the reviewer's screen, added to a failure message) at each of its 4 sites: only a text reply
+ * is shown. PR §5 #18: a JSON reply is not text. JSON null no longer crashes before the cleanup (the old
+ * code: lane failed, exit 2, reviewer left running), and a JSON object's `raw` is no longer shown.
+ */
+function checkHcReadScreen(): string | null {
+  const NOT_DELIVERED = '{"address":"term-x1","first_message":{"sent":false,"reason":"pane busy"}}';
+  const IDLE = '{"address":"term-x1","state":"live","status":"idle"}';
+  const LIVE = '{"state":"live"}';
+  const cleanup = ["read --lines 40 term-x1", "kill term-x1", "rm term-x1"];
+  const loop = ["run", "wait --json --timeout 180 term-x1", "get term-x1 --json", ...cleanup];
+  // [label, replies, hc calls, the failure message, which ends there: no screen text after it]
+  const cases: [string, FakeHcOptions["replies"], string[], string][] = [
+    ["not delivered, hc read null", { run: NOT_DELIVERED, read: "null" }, ["run", ...cleanup], "hc did not deliver review prompt to term-x1 (pane busy)"],
+    ["not delivered, hc read {raw:5}", { run: NOT_DELIVERED, read: '{"raw":5}' }, ["run", ...cleanup], "hc did not deliver review prompt to term-x1 (pane busy)"],
+    ["status error, hc read null", { run: DELIVERED_X1, wait: LIVE, get: '{"address":"term-x1","state":"live","status":"error"}', read: "null" }, loop, "reviewer term-x1 hit an error"],
+    ["finished, hc read {raw:5}", { run: DELIVERED_X1, wait: LIVE, get: '{"address":"term-x1","state":"finished"}', read: '{"raw":5}' }, loop, "reviewer term-x1 exited without writing"],
+    ["idle, hc read null", { run: DELIVERED_X1, wait: LIVE, get: IDLE, read: "null" }, loop, "reviewer term-x1 stopped (idle) without writing"],
+  ];
+  for (const [label, replies, calls, message] of cases) {
+    const r = review({ replies });
+    const line = r.stderr.split("\n").find((l) => l.startsWith("spec-review: ")) ?? "";
+    // The message is the last stderr line: a screen text would follow it on the next lines.
+    const tail = r.stderr.slice(r.stderr.indexOf(line) + line.length).trim();
+    if (r.status !== 2 || !sameList(hcCalls(r), calls) || !line.includes(message) || tail !== "" || fleetAfter(r)?.lanes[LANE]?.status !== "failed") {
+      return `review with ${label}: ${show(r)}`;
+    }
+  }
+  return null;
 }
 
 function checkSpecReviewProgress(check: CheckFn): void {
@@ -195,6 +267,10 @@ function checkSpecReviewProgress(check: CheckFn): void {
       ],
       // A read field with the wrong type (state 5) matches no state, as before: the second pass is blocked.
       ["get state as a number", { wait: '{"state":"finished"}', get: ['{"address":"term-r1","state":5,"status":"working"}', '{"address":"term-r1","state":"live","status":"blocked"}'] }, 2, ""],
+      // JSON null from hc get or hc wait is no progress from that reply. PR §5 #7 (b): the old code crashed
+      // (lane failed, exit 2) and left the reviewer running.
+      ["get null", { wait: '{"state":"live"}', get: ["null", '{"address":"term-r1","state":"live","status":"blocked"}'] }, 2, ""],
+      ["wait null", { wait: "null", get: ['{"address":"term-r1","state":"live"}', '{"address":"term-r1","state":"live","status":"blocked"}'] }, 2, ""],
     ];
     for (const [label, answers, passes, detail] of cases) {
       const r = review({ replies: { run: DELIVERED, read: "demo screen", ...answers } });
