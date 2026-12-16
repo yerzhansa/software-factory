@@ -5,6 +5,7 @@
  * through one of these decoders before the code reads a field:
  *
  *   - `hc ls --json`          -> decodeHcLs        `{ terminals: [...], machines?: [...] }`
+ *                                decodeHcLsFor     the same, checked per call site (see below)
  *   - `hc get <t> --json`     -> decodeHcGet       one terminal, with `address` and `state`
  *   - `hc wait --json ...`    -> decodeHcWait      `{ state?, status?, reason? }`
  *   - `hc run --bg --json`    -> decodeHcRunResult `{ address?, first_message?: { sent, reason? } }`
@@ -20,6 +21,12 @@
  * field. A decoder never throws and never copies: on success it returns the
  * same object it was given, typed; on a contract violation it returns
  * `{ ok: false, error }` and each call site keeps its old parse-error fallback.
+ *
+ * The `hc ls` call sites use decodeHcLsFor, not decodeHcLs: each one names the
+ * terminal fields it reads, so drift in a field it never reads changes nothing,
+ * and it decides what an entry with a broken read field means (the governor
+ * counts it as a live lane, the duplicate guard and reconcile stop, spec-review
+ * and the TUI skip it).
  */
 
 export type Decoded<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -94,7 +101,7 @@ const STATUS_OBJECT_FIELDS: Record<string, FieldKind> = {
   msg: "string",
 };
 
-const TERMINAL_FIELDS: Record<string, FieldKind> = {
+const TERMINAL_FIELDS = {
   address: "string",
   name: "string",
   state: "string",
@@ -105,7 +112,7 @@ const TERMINAL_FIELDS: Record<string, FieldKind> = {
   cwd: "string",
   where: "string",
   labels: "labels",
-};
+} as const satisfies Record<string, FieldKind>;
 
 const MACHINE_FIELDS: Record<string, FieldKind> = { name: "string", state: "string" };
 
@@ -172,6 +179,13 @@ export function decodeHcLsEntries(value: unknown): Decoded<unknown[]> {
   return { ok: true, value: value.terminals };
 }
 
+/** One entry of `hc ls --json`'s `machines`. */
+export function decodeHcMachine(value: unknown, where = "hc machine"): Decoded<HcMachine> {
+  if (!isRecord(value)) return fail(`${where} must be an object, got ${describe(value)}`);
+  const err = checkFields(value, MACHINE_FIELDS, where);
+  return err ? fail(err) : { ok: true, value: value as HcMachine };
+}
+
 /** `hc ls --json`: `{ terminals: HcTerminal[], machines?: HcMachine[] }`. Any bad entry rejects the whole payload. */
 export function decodeHcLs(value: unknown): Decoded<HcLs> {
   const entries = decodeHcLsEntries(value);
@@ -184,12 +198,90 @@ export function decodeHcLs(value: unknown): Decoded<HcLs> {
   if (machines !== undefined && machines !== null) {
     if (!Array.isArray(machines)) return fail(`hc ls: machines must be an array, got ${describe(machines)}`);
     for (const [i, m] of machines.entries()) {
-      if (!isRecord(m)) return fail(`hc ls: machines[${i}] must be an object, got ${describe(m)}`);
-      const err = checkFields(m, MACHINE_FIELDS, `hc ls: machines[${i}]`);
-      if (err) return fail(err);
+      const res = decodeHcMachine(m, `hc ls: machines[${i}]`);
+      if (!res.ok) return res;
     }
   }
   return { ok: true, value: value as HcLs };
+}
+
+/** A terminal field that a call site can read (see `decodeHcLsFor`). */
+export type HcTerminalField = Exclude<keyof typeof TERMINAL_FIELDS, "labels">;
+
+/** What one call site reads from an `hc ls` entry: some terminal fields, and some label keys. */
+export type HcTerminalReads<K extends HcTerminalField, L extends string> = { fields: readonly K[]; labels?: readonly L[] };
+
+/** An `hc ls` entry with only the fields one call site reads checked. Its other fields can hold anything, so they are not typed. */
+export type HcTerminalView<K extends HcTerminalField, L extends string> = Pick<HcTerminal, K> & {
+  labels?: Partial<Record<L, string>> | null;
+};
+
+/** An `hc ls` entry that a call site could not read, and why. */
+export type HcBadEntry = { index: number; error: string };
+
+/** `hc ls --json` as one call site reads it (see `decodeHcLsFor`). */
+export type HcLsView<T> = { terminals: T[]; bad: HcBadEntry[]; machines: HcMachine[]; badMachines: number };
+
+/** Checks only the fields in `reads` of one `hc ls` entry. */
+export function decodeHcTerminalFields<K extends HcTerminalField, L extends string = never>(
+  value: unknown,
+  reads: HcTerminalReads<K, L>,
+  where = "hc terminal",
+): Decoded<HcTerminalView<K, L>> {
+  if (!isRecord(value)) return fail(`${where} must be an object, got ${describe(value)}`);
+  for (const key of reads.fields) {
+    const err = checkField(value[key], TERMINAL_FIELDS[key], `${where}.${key}`);
+    if (err) return fail(err);
+  }
+  const labels = value.labels;
+  if (reads.labels?.length && labels !== undefined && labels !== null) {
+    if (!isRecord(labels)) return fail(`${where}.labels must be an object of strings, got ${describe(labels)}`);
+    for (const key of reads.labels) {
+      const err = checkField(labels[key], "string", `${where}.labels.${key}`);
+      if (err) return fail(err);
+    }
+  }
+  return { ok: true, value: value as HcTerminalView<K, L> };
+}
+
+/**
+ * `hc ls --json` for ONE call site, which names the fields it reads (`reads`).
+ *   - The top-level shape is checked as in decodeHcLs: an object whose `terminals`
+ *     is an array. Otherwise `{ ok: false }`, and the call site keeps its
+ *     whole-payload fallback.
+ *   - Each entry is checked only on the fields that call site reads, so a new or
+ *     changed field it never reads (for example `where` as an object) changes
+ *     nothing. An entry that breaks a field it does read goes to `bad`; the call
+ *     site decides what that means (count it, skip it, or refuse).
+ *   - `null` entries are skipped, as every call site skipped them before (`!t`).
+ *   - `machines` entries are decoded one by one; each bad one (or a non-array
+ *     `machines`) adds 1 to `badMachines`.
+ * Unlike the strict decoders, this builds new arrays (it never copies an entry).
+ */
+export function decodeHcLsFor<K extends HcTerminalField, L extends string = never>(
+  value: unknown,
+  reads: HcTerminalReads<K, L>,
+): Decoded<HcLsView<HcTerminalView<K, L>>> {
+  const entries = decodeHcLsEntries(value);
+  if (!entries.ok) return entries;
+  const view: HcLsView<HcTerminalView<K, L>> = { terminals: [], bad: [], machines: [], badMachines: 0 };
+  for (const [index, entry] of entries.value.entries()) {
+    if (entry === null) continue;
+    const res = decodeHcTerminalFields(entry, reads, `hc ls: terminals[${index}]`);
+    if (res.ok) view.terminals.push(res.value);
+    else view.bad.push({ index, error: res.error });
+  }
+  const machines = (value as Record<string, unknown>).machines; // decodeHcLsEntries checked that value is an object
+  if (Array.isArray(machines)) {
+    for (const [i, m] of machines.entries()) {
+      const res = decodeHcMachine(m, `hc ls: machines[${i}]`);
+      if (res.ok) view.machines.push(res.value);
+      else view.badMachines += 1;
+    }
+  } else if (machines !== undefined && machines !== null) {
+    view.badMachines += 1;
+  }
+  return { ok: true, value: view };
 }
 
 /** `hc get <terminal> --json`: one terminal; `address` and `state` are required. */

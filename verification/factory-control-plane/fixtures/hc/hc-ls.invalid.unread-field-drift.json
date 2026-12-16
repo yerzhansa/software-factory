@@ -1,0 +1,7 @@
+{
+  "terminals": [
+    { "address": "term-w1", "name": "demo-lane-1", "agent": "claude", "state": "live", "status": "working", "parent": "term-o1", "template": "developer", "where": { "machine": "local" }, "labels": { "lane": "lane-1", "round": 2 } },
+    { "address": "term-w2", "name": "demo-lane-2", "agent": "codex", "state": "live", "status": { "state": "working", "msg": ["step 1", "step 2"] }, "parent": "term-o1", "template": "developer", "cwd": 42 },
+    { "address": "term-w3", "name": "spec-rev-7-r2", "agent": "claude", "state": "live", "status": "working", "where": { "machine": "local" }, "labels": { "role": "spec-reviewer", "pr": "7", "round": 2 } }
+  ]
+}

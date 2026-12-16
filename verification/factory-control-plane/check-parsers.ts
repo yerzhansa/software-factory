@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import {
   decodeHcGet,
   decodeHcLs,
+  decodeHcLsFor,
   decodeHcRunResult,
   decodeHcWait,
   isRecord,
@@ -26,6 +27,7 @@ import {
   type Decoded,
 } from "../../fleet/hc-contract.ts";
 import { buildAgentName, slugify } from "../../fleet/next-milestone.ts";
+import { registryWorkspaces } from "../../fleet/resolve-workspace.ts";
 import { clampPlaywrightWorkers } from "../../fleet/slot-lock.ts";
 import { buildReviewerName, missingFromSpec, normalizeHcStatus, readReport, resolveReviewTarget } from "../../fleet/spec-review.ts";
 import {
@@ -37,7 +39,8 @@ import {
   type StatePath,
 } from "../../fleet/state.ts";
 import { collectNeedsYouItems } from "../../herdr-plugin/bin/fleet-view-tui.ts";
-import { runWithFakeHc, type FakeHcOptions, type FakeHcRun } from "./fake-hc.ts";
+import { checkHcCallSites } from "./check-hc-call-sites.ts";
+import { fixture, hcFixtures, type HcFixture } from "./hc-fixtures.ts";
 
 type CheckResult = { name: string; passed: boolean; counterexample: string | null };
 
@@ -433,10 +436,46 @@ check("UpdateStateFileRejectsEmptyStatePath", () => {
   }
 });
 
+// 11b. Only "" is rejected: a null state path (an untyped JS caller) falls back like undefined, as before.
+check("NullStatePathFallsBackAsBefore", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "state-null-path-"));
+  const tmpFile = path.join(tmpDir, "fleet.json");
+  const prev = process.env.FLEET_STATE_FILE;
+  process.env.FLEET_STATE_FILE = tmpFile;
+  try {
+    const nullPath = null as unknown as StatePath; // the cast is the point: JS callers can pass null
+    const resolved: unknown = resolveStatePath(null as unknown as string);
+    if (resolved !== tmpFile) return `resolveStatePath(null) => ${JSON.stringify(resolved)}, want the FLEET_STATE_FILE fallback`;
+    let ran = false;
+    updateStateFile(() => {
+      ran = true;
+    }, nullPath);
+    if (!ran || !fs.existsSync(tmpFile)) return "updateStateFile(fn, null) did not fall back to resolveStatePath()";
+    return null;
+  } catch (err) {
+    return `a null state path threw: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_STATE_FILE;
+    else process.env.FLEET_STATE_FILE = prev;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// 11c. A workspace registry whose `workspaces` is not an object reads as no workspaces (it used to spread a
+//      string into numbered keys).
+check("RegistryWorkspacesIgnoresNonObject", () => {
+  for (const data of [{ workspaces: "demo" }, { workspaces: 5 }, { workspaces: null }, null, "demo", []]) {
+    const ws = registryWorkspaces(data);
+    if (JSON.stringify(ws) !== "{}") return `registryWorkspaces(${JSON.stringify(data)}) => ${JSON.stringify(ws)}`;
+  }
+  const ok = registryWorkspaces({ workspaces: { demo: { path: "/srv/demo" } } });
+  if (ok.demo?.path !== "/srv/demo") return `registryWorkspaces dropped a valid entry: ${JSON.stringify(ok)}`;
+  return null;
+});
+
 // 12-14. Runtime contract for hc JSON (`hc ls|get|wait|run --json`), backed by synthetic fixtures in fixtures/hc/.
 //        File names: <decoder>.<valid|invalid>.<case>.json. Valid fixtures decode to the same object;
 //        invalid fixtures are rejected with { ok: false } (a decoder never throws).
-const HC_FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "hc");
 type Decoder = (value: unknown) => Decoded<unknown>;
 const HC_DECODERS: Record<string, Decoder> = {
   "hc-ls": decodeHcLs,
@@ -444,26 +483,6 @@ const HC_DECODERS: Record<string, Decoder> = {
   "hc-wait": decodeHcWait,
   "hc-run": decodeHcRunResult,
 };
-type HcFixture = { file: string; decoder: string; kind: string; text: string; value: unknown };
-
-function hcFixtures(): HcFixture[] {
-  return fs
-    .readdirSync(HC_FIXTURES)
-    .filter((f) => f.endsWith(".json"))
-    .sort()
-    .map((file) => {
-      const [decoder = "", kind = ""] = file.split(".");
-      const text = fs.readFileSync(path.join(HC_FIXTURES, file), "utf8");
-      return { file, decoder, kind, text, value: JSON.parse(text) as unknown };
-    });
-}
-
-function fixture(file: string): HcFixture {
-  const found = hcFixtures().find((f) => f.file === file);
-  if (!found) throw new Error(`missing fixture ${file}`);
-  return found;
-}
-
 function runDecoder(decode: Decoder, value: unknown): Decoded<unknown> | { threw: string } {
   try {
     return decode(value);
@@ -545,93 +564,42 @@ check("HcParseFallsBackOnBadOutput", () => {
   return null;
 });
 
-// 15-16. Fail-closed decisions on hc decode failures, checked end to end with a fake `hc` (fake-hc.ts).
-//        "hc not runnable" (no hc, or hc exits non-zero) keeps the old behavior in both scripts.
-const UNUSABLE_LS: [string, string][] = [
-  ["not JSON", "not json at all"],
-  ["empty output", ""],
-  ["top-level array", fixture("hc-ls.invalid.top-level-array.json").text],
-  ["terminals not an array", fixture("hc-ls.invalid.terminals-not-array.json").text],
-];
-
-function governorReport(run: FakeHcRun): Record<string, unknown> | null {
-  try {
-    const parsed: unknown = JSON.parse(run.stdout);
-    return isRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-check("GovernorFailsClosedOnUnusableHcPayload", () => {
-  const gov = (opts: FakeHcOptions) => runWithFakeHc("fleet/governor.ts", ["--check", "--cwd", "{work}"], opts);
-  // Whole payload unusable -> CRITICAL, exit 1, the usual critical action.
-  for (const [label, ls] of UNUSABLE_LS) {
-    const run = gov({ ls });
-    const rep = governorReport(run);
-    if (
-      run.status !== 1 ||
-      rep?.status !== "CRITICAL_PRESSURE" ||
-      rep?.hcCritical !== true ||
-      !/hc ls --json contract violation/.test(String(rep?.hcError)) ||
-      rep?.action !== "block_new_lanes"
-    ) {
-      return `governor with ${label} hc ls output: exit ${run.status}, report ${run.stdout.slice(0, 400)}`;
-    }
-  }
-  // One odd entry is skipped and the rest are counted (old per-entry semantics).
-  const mixed = governorReport(gov({ ls: fixture("hc-ls.invalid.one-bad-entry.json").text }));
-  if (mixed?.liveAgents !== 2 || mixed?.hcCritical !== false) {
-    return `governor did not skip the odd entry and count the rest: ${JSON.stringify(mixed)}`;
-  }
-  const valid = governorReport(gov({ ls: fixture("hc-ls.valid.status-string.json").text }));
-  if (valid?.liveAgents !== 1 || valid?.hcCritical !== false || valid?.hcError !== null) {
-    return `governor miscounted a valid hc ls: ${JSON.stringify(valid)}`;
-  }
-  // hc not runnable: unchanged (0 live agents, not critical because of hc).
-  for (const [label, opts] of [
-    ["no hc on PATH", { ls: null, hcOnPath: false }],
-    ["hc exits 1", { ls: fixture("hc-ls.valid.status-string.json").text, exitCode: 1 }],
-  ] as [string, FakeHcOptions][]) {
-    const rep = governorReport(gov(opts));
-    if (rep?.liveAgents !== 0 || rep?.hcCritical !== false) return `governor with ${label}: ${JSON.stringify(rep)}`;
-  }
-  return null;
-});
-
-check("DuplicateGuardRefusesOnHcDecodeFailure", () => {
-  const SPEC = { "spec.md": "# Demo spec\n" };
-  const args = ["--milestone", "M9: Demo", "--spec", "spec.md", "--cwd", "{work}", "--skip-governor"];
-  const nm = (opts: FakeHcOptions, dryRun = true) =>
-    runWithFakeHc("fleet/next-milestone.ts", dryRun ? [...args, "--dry-run"] : args, { workFiles: SPEC, ...opts });
-  const refusals: [string, string][] = [
-    ...UNUSABLE_LS,
-    ["one entry that cannot be decoded", fixture("hc-ls.invalid.one-bad-entry.json").text],
+// 14b. decodeHcLsFor checks only the fields a call site reads: drift elsewhere is ignored, a broken read field
+//      puts that entry in `bad`, and the top-level shape is checked as in decodeHcLs.
+check("HcLsForChecksOnlyReadFields", () => {
+  const ALL = { fields: ["address", "name", "state", "status", "agent", "template", "parent", "cwd", "where"], labels: ["role", "lane"] } as const;
+  const summary = (value: unknown, reads: Parameters<typeof decodeHcLsFor>[1]) => {
+    const res = decodeHcLsFor(value, reads);
+    return res.ok ? `${res.value.terminals.length} ok, bad [${res.value.bad.map((b) => b.index).join(",")}], badMachines ${res.value.badMachines}` : "rejected";
+  };
+  const cases: [string, unknown, Parameters<typeof decodeHcLsFor>[1], string][] = [
+    ["drift, reads state/address/name", fixture("hc-ls.invalid.unread-field-drift.json").value, { fields: ["state", "address", "name"] }, "3 ok, bad [], badMachines 0"],
+    ["drift, reads where", fixture("hc-ls.invalid.unread-field-drift.json").value, { fields: ["where"] }, "1 ok, bad [0,2], badMachines 0"],
+    ["drift, reads label round", fixture("hc-ls.invalid.unread-field-drift.json").value, { fields: [], labels: ["round"] }, "1 ok, bad [0,2], badMachines 0"],
+    ["one bad entry, reads address", fixture("hc-ls.invalid.one-bad-entry.json").value, { fields: ["address"] }, "2 ok, bad [2], badMachines 0"],
+    ["one bad entry, reads name only", fixture("hc-ls.invalid.one-bad-entry.json").value, { fields: ["name"] }, "3 ok, bad [], badMachines 0"],
+    ["machines not an array", fixture("hc-ls.invalid.machines-not-array.json").value, ALL, "0 ok, bad [], badMachines 1"],
+    ["null entry skipped", { terminals: [null, { address: "term-a1" }, "odd"] }, ALL, "1 ok, bad [2], badMachines 0"],
+    ["top-level array", fixture("hc-ls.invalid.top-level-array.json").value, ALL, "rejected"],
+    ["terminals not an array", fixture("hc-ls.invalid.terminals-not-array.json").value, ALL, "rejected"],
+    ["missing terminals", fixture("hc-ls.invalid.missing-terminals.json").value, ALL, "rejected"],
   ];
-  for (const [label, ls] of refusals) {
-    const run = nm({ ls });
-    if (run.status !== 1 || !/refusing to launch/.test(run.stderr) || run.hcCalls.some((c) => c.startsWith("run"))) {
-      return `dry-run with ${label} hc ls output did not refuse: exit ${run.status} stderr ${JSON.stringify(run.stderr.slice(0, 300))}`;
-    }
+  for (const [label, value, reads, want] of cases) {
+    const got = summary(value, reads);
+    if (got !== want) return `decodeHcLsFor (${label}): ${got}, want ${want}`;
   }
-  // A real launch (not --dry-run) also refuses and never calls `hc run`.
-  const launch = nm({ ls: fixture("hc-ls.invalid.one-bad-entry.json").text }, false);
-  if (launch.status !== 1 || !/refusing to launch/.test(launch.stderr) || launch.hcCalls.some((c) => c.startsWith("run"))) {
-    return `launch with an undecodable hc ls entry: exit ${launch.status}, hc calls ${JSON.stringify(launch.hcCalls)}`;
-  }
-  // Unchanged: a live terminal for the milestone is a duplicate; an empty fleet and "hc not runnable" proceed.
-  const dup = nm({ ls: fixture("hc-ls.valid.live-milestone.json").text });
-  if (dup.status !== 1 || !/already has a live hc terminal/.test(dup.stderr)) return `duplicate not detected: ${dup.stderr.slice(0, 300)}`;
-  for (const [label, opts] of [
-    ["empty hc ls", { ls: fixture("hc-ls.valid.empty.json").text }],
-    ["no hc on PATH", { ls: null, hcOnPath: false }],
-    ["hc exits 1", { ls: fixture("hc-ls.valid.empty.json").text, exitCode: 1 }],
-  ] as [string, FakeHcOptions][]) {
-    const run = nm(opts);
-    if (run.status !== 0 || !/"dryRun": true/.test(run.stdout)) return `dry-run with ${label} should proceed: exit ${run.status} ${run.stderr.slice(0, 300)}`;
+  // Every payload the strict decoder accepts reads cleanly with all fields.
+  for (const f of hcFixtures().filter((x) => x.decoder === "hc-ls" && x.kind === "valid")) {
+    const strict = decodeHcLs(f.value);
+    const n = strict.ok ? strict.value.terminals.length : -1;
+    if (summary(f.value, ALL) !== `${n} ok, bad [], badMachines 0`) return `${f.file}: decodeHcLsFor disagrees with decodeHcLs: ${summary(f.value, ALL)}`;
   }
   return null;
 });
+
+// 15-20. What each hc ls call site (governor, next-milestone guard, reconcile, spec-review, TUI) does with a bad
+//        reply, end to end with a fake `hc`: see check-hc-call-sites.ts.
+checkHcCallSites(check);
 
 if (process.argv.includes("--json")) {
   console.log(JSON.stringify(results, null, 2));

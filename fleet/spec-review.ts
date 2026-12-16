@@ -149,13 +149,16 @@ function cleanupTerminal(terminalAddr: string): void {
   hcSafe(["rm", terminalAddr], 15_000);
 }
 
-function findLiveReviewers(target: ReviewTarget): HcTerminal[] {
-  const labeled = hcSafe(
+/** Runs one hc command and returns its parsed reply (see hcSafe). Tests pass a stub. */
+export type HcRunner = (args: string[], timeout?: number) => unknown;
+
+export function findLiveReviewers(target: ReviewTarget, runHc: HcRunner = hcSafe): HcTerminal[] {
+  const labeled = runHc(
     ["ls", "--json", "--label", "role=spec-reviewer", "--label", `${target.hcLabelKey}=${target.hcLabelVal}`],
     10_000,
   );
   const labeledTerms = decodeOr(labeled, decodeHcLs, null)?.terminals ?? [];
-  const all = hcSafe(["ls", "--json"], 10_000);
+  const all = runHc(["ls", "--json"], 10_000);
   const allTerms = decodeOr(all, decodeHcLs, null)?.terminals ?? [];
   const seen = new Map<string | null | undefined, HcTerminal>();
   for (const t of [...labeledTerms, ...allTerms]) {

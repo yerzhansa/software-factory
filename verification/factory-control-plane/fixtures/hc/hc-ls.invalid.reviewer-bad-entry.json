@@ -1,0 +1,6 @@
+{
+  "terminals": [
+    { "address": "term-r2", "name": "spec-rev-7-r2", "agent": "claude", "state": "live", "status": "working", "labels": { "role": "spec-reviewer", "pr": "7", "round": "2" } },
+    { "address": 17, "name": "spec-rev-7-r1", "agent": "claude", "state": "live", "status": "working", "labels": { "role": "spec-reviewer", "pr": "7", "round": "1" } }
+  ]
+}
