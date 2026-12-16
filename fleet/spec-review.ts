@@ -428,7 +428,7 @@ async function review(values: SpecReviewValues): Promise<never> {
       const launched = readHcLaunch(hc(runArgs, 120_000));
       address = launched.address || name;
       if (launched.undelivered) {
-        const reason = launched.undelivered.reason ?? "task not delivered";
+        const reason = launched.undelivered.reason || "task not delivered"; // made text only after the cleanup below
         const screen = hcText(hcSafe(["read", "--lines", "40", address]));
         cleanupTerminal(address);
         throw new Error(`hc did not deliver review prompt to ${address} (${reason})${screen ? `\n${screen}` : ""}`);

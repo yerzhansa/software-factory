@@ -356,8 +356,11 @@ export type HcLaunch = {
   address: string | null;
   /** Set when hc launched the terminal but did not deliver the first message. */
   undelivered: {
-    /** hc's reason as text (any truthy value, shown as a template string shows it); null when it gave none. */
-    reason: string | null;
+    /**
+     * hc's reason, as hc sent it. It is message text only: turn it into text AFTER the cleanup, because that
+     * can throw (an object whose `toString` is not a function), and a throw must not skip the cleanup.
+     */
+    reason: unknown;
   } | null;
 };
 
@@ -375,7 +378,7 @@ export function readHcLaunch(value: unknown): HcLaunch {
   const fm = reply.first_message;
   return {
     address: typeof reply.address === "string" && reply.address ? reply.address : null,
-    undelivered: isRecord(fm) && fm.sent === false ? { reason: fm.reason ? String(fm.reason) : null } : null,
+    undelivered: isRecord(fm) && fm.sent === false ? { reason: fm.reason } : null,
   };
 }
 

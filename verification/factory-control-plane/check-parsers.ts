@@ -602,16 +602,17 @@ check("HcLsForChecksOnlyReadFields", () => {
   return null;
 });
 
-// 14c. The hc run / get / wait readers: readHcLaunch gives the old launch decision and message text for any
-//      reply, and decodeHcFields copies only the named fields of an object reply.
+// 14c. The hc run / get / wait readers: readHcLaunch gives the old launch decision and hands back hc's own
+//      `reason` (never made text, which can throw) for any reply, and decodeHcFields copies only the named
+//      fields of an object reply.
 check("HcReplyReadersMatchOldReads", () => {
-  // The old code: `launched.address || name`, `fm && fm.sent === false`, and `${fm.reason || "unknown"}`.
+  // The old code: `launched.address || name`, `fm && fm.sent === false`, and `fm.reason` used as it came.
   const old = (reply: unknown) => {
     const r = reply as { address?: unknown; first_message?: { sent?: unknown; reason?: unknown } } | undefined;
     const fm = r?.first_message;
-    return { address: r?.address || "NAME", undelivered: Boolean(fm && fm.sent === false), text: fm ? `${fm.reason || "unknown"}` : "" };
+    return { address: r?.address || "NAME", undelivered: Boolean(fm && fm.sent === false), reason: fm?.reason };
   };
-  const reasons: unknown[] = ["pane busy", "", 0, false, null, undefined, 5, true, [], ["a", "b"], { code: "busy" }];
+  const reasons: unknown[] = ["pane busy", "", 0, false, null, undefined, 5, true, [], ["a", "b"], { code: "busy" }, { toString: 1 }];
   const replies: unknown[] = [
     ...hcFixtures().filter((f) => f.decoder === "hc-run").map((f) => f.value),
     ...reasons.map((reason) => ({ address: "term-x1", name: 5, first_message: { sent: false, reason } })),
@@ -623,10 +624,14 @@ check("HcReplyReadersMatchOldReads", () => {
     { raw: "not json" },
   ];
   for (const reply of replies) {
-    const got = readHcLaunch(reply);
+    let got: ReturnType<typeof readHcLaunch>;
+    try {
+      got = readHcLaunch(reply);
+    } catch (err) {
+      return `readHcLaunch(${JSON.stringify(reply)}) threw: ${err instanceof Error ? err.message : String(err)}`;
+    }
     const want = old(reply);
-    const text = got.undelivered ? (got.undelivered.reason ?? "unknown") : "";
-    if ((got.address || "NAME") !== want.address || Boolean(got.undelivered) !== want.undelivered || (want.undelivered && text !== want.text)) {
+    if ((got.address || "NAME") !== want.address || Boolean(got.undelivered) !== want.undelivered || (want.undelivered && got.undelivered?.reason !== want.reason)) {
       return `readHcLaunch(${JSON.stringify(reply)}) = ${JSON.stringify(got)}, the old code read ${JSON.stringify(want)}`;
     }
   }

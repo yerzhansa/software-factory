@@ -522,7 +522,7 @@ async function main(): Promise<void> {
       return {
         ok: false,
         code: 2,
-        message: `hc launched ${address} (${agentName}) but failed to deliver prompt (${launched.undelivered.reason ?? "unknown"}); cleaned up terminal`,
+        message: `hc launched ${address} (${agentName}) but failed to deliver prompt (${launched.undelivered.reason || "unknown"}); cleaned up terminal`,
       };
     }
     return { ok: true, address };
