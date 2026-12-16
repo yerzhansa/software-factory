@@ -205,15 +205,16 @@ export const SHIM_CASES: ShimSpec[] = [
   {
     shim: "verification/factory-control-plane/check-parsers.mjs",
     importable: false,
+    // The parser checks start the real scripts many times: minutes on a busy host, so the guard suite's limit.
     cases: [
-      { steps: [{ args: [] }], expect: /PROVED \(in grammar\)\] HcJsonContractFixtures/, expectStatus: 0 },
-      { steps: [{ args: ["--json"] }], expect: /"passed"/, expectStatus: 0 },
+      { steps: [{ args: [] }], expect: /PROVED \(in grammar\)\] HcJsonContractFixtures/, expectStatus: 0, timeoutMs: 600_000 },
+      { steps: [{ args: ["--json"] }], expect: /"passed"/, expectStatus: 0, timeoutMs: 600_000 },
     ],
   },
   {
     shim: "verification/factory-control-plane/verify.mjs",
     importable: false,
-    cases: [{ steps: [{ args: ["--parsers-only"] }], expect: /RESULT: ALL CHECKS PROVED/, expectStatus: 0 }],
+    cases: [{ steps: [{ args: ["--parsers-only"] }], expect: /RESULT: ALL CHECKS PROVED/, expectStatus: 0, timeoutMs: 600_000 }],
   },
   {
     shim: ".claude/skills/design-diff/scripts/capture-playwright.mjs",

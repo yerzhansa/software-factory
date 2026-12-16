@@ -10,7 +10,9 @@
  *
  * The accepted differences from the untyped code are pinned here too: a JSON
  * `null` reply (PR §5 #7 (b)) and `hc read` screen text that is JSON (PR §5 #18).
- * On both, the old code crashed before its cleanup.
+ * On a JSON `null` (from `hc run`, `hc get`, `hc wait` or `hc read`), the old code
+ * crashed before its cleanup. On an `hc read` object with a non-string `raw`, it
+ * cleaned up and then added that value to the message (or broke the message).
  *
  * Two checks are the code-level side of TLA+ properties:
  *   - NextMilestoneCleansUpUndeliveredLaunch: MilestoneHandoff::NoOrphanedKeepTerminal
@@ -211,13 +213,16 @@ function checkSpecReviewLaunch(check: CheckFn): void {
 }
 
 /**
- * `hc read` (the reviewer's screen, added to a failure message) at each of its 4 sites: only a text reply
- * is shown. PR §5 #18: a JSON reply is not text. JSON null no longer crashes before the cleanup (the old
- * code: lane failed, exit 2, reviewer left running), and a JSON object's `raw` is no longer shown.
+ * `hc read` (the reviewer's screen, added to a failure message) at each of its 4 sites, each with both JSON
+ * shapes: only a text reply is shown. PR §5 #18: a JSON reply is not text. JSON null no longer crashes before
+ * the cleanup (the old code: lane failed, exit 2, reviewer left running), and a JSON object's `raw` is no
+ * longer shown.
  */
 function checkHcReadScreen(): string | null {
   const NOT_DELIVERED = '{"address":"term-x1","first_message":{"sent":false,"reason":"pane busy"}}';
   const IDLE = '{"address":"term-x1","state":"live","status":"idle"}';
+  const ERROR = '{"address":"term-x1","state":"live","status":"error"}';
+  const FINISHED = '{"address":"term-x1","state":"finished"}';
   const LIVE = '{"state":"live"}';
   const cleanup = ["read --lines 40 term-x1", "kill term-x1", "rm term-x1"];
   const loop = ["run", "wait --json --timeout 180 term-x1", "get term-x1 --json", ...cleanup];
@@ -225,9 +230,12 @@ function checkHcReadScreen(): string | null {
   const cases: [string, FakeHcOptions["replies"], string[], string][] = [
     ["not delivered, hc read null", { run: NOT_DELIVERED, read: "null" }, ["run", ...cleanup], "hc did not deliver review prompt to term-x1 (pane busy)"],
     ["not delivered, hc read {raw:5}", { run: NOT_DELIVERED, read: '{"raw":5}' }, ["run", ...cleanup], "hc did not deliver review prompt to term-x1 (pane busy)"],
-    ["status error, hc read null", { run: DELIVERED_X1, wait: LIVE, get: '{"address":"term-x1","state":"live","status":"error"}', read: "null" }, loop, "reviewer term-x1 hit an error"],
-    ["finished, hc read {raw:5}", { run: DELIVERED_X1, wait: LIVE, get: '{"address":"term-x1","state":"finished"}', read: '{"raw":5}' }, loop, "reviewer term-x1 exited without writing"],
+    ["status error, hc read null", { run: DELIVERED_X1, wait: LIVE, get: ERROR, read: "null" }, loop, "reviewer term-x1 hit an error"],
+    ["status error, hc read {raw:5}", { run: DELIVERED_X1, wait: LIVE, get: ERROR, read: '{"raw":5}' }, loop, "reviewer term-x1 hit an error"],
+    ["finished, hc read null", { run: DELIVERED_X1, wait: LIVE, get: FINISHED, read: "null" }, loop, "reviewer term-x1 exited without writing"],
+    ["finished, hc read {raw:5}", { run: DELIVERED_X1, wait: LIVE, get: FINISHED, read: '{"raw":5}' }, loop, "reviewer term-x1 exited without writing"],
     ["idle, hc read null", { run: DELIVERED_X1, wait: LIVE, get: IDLE, read: "null" }, loop, "reviewer term-x1 stopped (idle) without writing"],
+    ["idle, hc read {raw:5}", { run: DELIVERED_X1, wait: LIVE, get: IDLE, read: '{"raw":5}' }, loop, "reviewer term-x1 stopped (idle) without writing"],
   ];
   for (const [label, replies, calls, message] of cases) {
     const r = review({ replies });

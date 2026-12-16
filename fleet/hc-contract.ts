@@ -267,7 +267,9 @@ export function decodeHcTerminalFields<K extends HcTerminalField, L extends stri
  *     nothing. An entry that breaks a field it does read goes to `bad`; the call
  *     site decides what that means (count it, skip it, or refuse). `status` is
  *     never checked (see HcTerminalView).
- *   - `null` entries are skipped, as every call site skipped them before (`!t`).
+ *   - `null` entries are skipped: the governor, reconcile and findLiveReviewers
+ *     skipped them before (`!t`); the TUI crashed on them (PR §5 #6). The duplicate
+ *     guard checks for them itself and refuses (PR §5 #4).
  *   - `machines` entries are decoded one by one; each bad one (or a non-array
  *     `machines`) adds 1 to `badMachines`.
  * Unlike the strict decoders, this builds new arrays (it never copies an entry).

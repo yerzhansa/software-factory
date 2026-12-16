@@ -4,7 +4,7 @@
  * spec-review's findLiveReviewers) with a stub hc runner. check-parsers.ts runs these.
  *
  * Each call site reads only some terminal fields. A reply can be bad in three ways:
- *   - wholly unusable (empty, not JSON, wrong top-level shape): each site keeps
+ *   - wholly unusable (empty, not JSON, JSON null, wrong top-level shape): each site keeps
  *     its whole-payload rule (governor CRITICAL, guard refuses, reconcile skips,
  *     TUI "hc unavailable", spec-review finds no reviewers);
  *   - one entry breaks a field the site READS (hc-ls.invalid.one-bad-entry.json:
@@ -25,6 +25,7 @@ export type CheckFn = (name: string, fn: () => string | null) => void;
 const UNUSABLE_LS: [string, string][] = [
   ["not JSON", "not json at all"],
   ["empty output", ""],
+  ["JSON null", "null"],
   ["top-level array", fixture("hc-ls.invalid.top-level-array.json").text],
   ["terminals not an array", fixture("hc-ls.invalid.terminals-not-array.json").text],
 ];
@@ -32,6 +33,8 @@ const ONE_BAD_ENTRY = fixture("hc-ls.invalid.one-bad-entry.json").text;
 const UNREAD_DRIFT = fixture("hc-ls.invalid.unread-field-drift.json").text;
 const VALID_EMPTY = fixture("hc-ls.valid.empty.json").text;
 const VALID_STRING = fixture("hc-ls.valid.status-string.json").text;
+/** An `hc ls` reply with one entry that is exactly null. */
+const NULL_ENTRY = '{"terminals":[null]}';
 
 function jsonReport(run: FakeHcRun): Record<string, unknown> | null {
   try {
@@ -104,11 +107,17 @@ function checkGovernor(check: CheckFn): void {
       const run = gov({ ls, docker: true, env, isolate: true, factoryFiles: { "fleet/governor.json": noHostLimits } }, "--enforce");
       return { run, rep: jsonReport(run), paused: run.dockerCalls.some((c) => c.startsWith("pause")) };
     };
-    const hostPressure = (rep: Record<string, unknown> | null) => rep?.ramCritical !== false || rep?.diskCritical !== false;
+    // Why a case cannot be judged: no JSON report at all, or host RAM or disk pressure in the report. null: it can.
+    const unjudged = (run: FakeHcRun, rep: Record<string, unknown> | null): string | null => {
+      if (rep === null) return `the governor printed no JSON report (exit ${run.status}, stderr ${JSON.stringify(run.stderr.trim().slice(0, 300))})`;
+      if (rep.ramCritical !== false || rep.diskCritical !== false) return `host RAM or disk limits still apply: ${JSON.stringify(rep)}`;
+      return null;
+    };
     // An unusable hc ls blocks new lanes, but never freezes a running one: no `docker pause`.
     for (const [label, ls] of UNUSABLE_LS) {
       const { run, rep, paused } = enforce(ls);
-      if (hostPressure(rep)) return `--enforce with ${label} hc ls output: host RAM or disk limits still apply: ${JSON.stringify(rep)}`;
+      const why = unjudged(run, rep);
+      if (why) return `--enforce with ${label} hc ls output: ${why}`;
       if (run.status !== 1 || rep?.hcCritical !== true || rep?.action !== "block_new_lanes" || paused) {
         return `--enforce with ${label} hc ls output: exit ${run.status}, action ${String(rep?.action)}, docker calls ${JSON.stringify(run.dockerCalls)}`;
       }
@@ -127,7 +136,8 @@ function checkGovernor(check: CheckFn): void {
     ];
     for (const [label, cap, ls, env] of badAtCap) {
       const { run, rep, paused } = enforce(ls, { FLEET_MAX_LANES: cap, ...env });
-      if (hostPressure(rep)) return `--enforce with ${label}: host RAM or disk limits still apply: ${JSON.stringify(rep)}`;
+      const why = unjudged(run, rep);
+      if (why) return `--enforce with ${label}: ${why}`;
       if (run.status !== 1 || rep?.lanesCritical !== true || rep?.status !== "CRITICAL_PRESSURE" || rep?.action !== "block_new_lanes" || paused) {
         return `--enforce with ${label} at FLEET_MAX_LANES=${cap}: exit ${run.status}, action ${String(rep?.action)}, docker calls ${JSON.stringify(run.dockerCalls)}`;
       }
@@ -163,6 +173,10 @@ function checkDuplicateGuard(check: CheckFn): void {
       ["one entry that cannot be decoded", { ls: ONE_BAD_ENTRY }],
       // The labeled query is clean, so only the unlabeled fallback query (`hc ls --json`) sees the bad entry.
       ["a clean labeled reply and one bad entry in the plain reply", { lsLabeled: VALID_EMPTY, ls: ONE_BAD_ENTRY }],
+      // PR §5 #4: an entry that is exactly null is unreadable too. The old code threw on it (`t.state` of null:
+      // exit 2, no launch); now the guard refuses as for any bad entry (exit 1, no launch).
+      ["a null entry in the labeled reply", { ls: NULL_ENTRY }],
+      ["a clean labeled reply and a null entry in the plain reply", { lsLabeled: VALID_EMPTY, ls: NULL_ENTRY }],
     ];
     for (const [label, opts] of refusals) {
       const run = nm(opts);
@@ -280,12 +294,49 @@ function checkSpecReview(check: CheckFn): void {
       ["terminals not an array", parse(fixture("hc-ls.invalid.terminals-not-array.json").text), EMPTY, ""],
       ["no output, text, failed hc", {}, { raw: "not json" }, ""],
       ["failed hc", { _error: "hc failed", _exitCode: 1 }, { _error: "hc failed", _exitCode: 1 }, ""],
+      // PR §5 #5: `hc ls` printing JSON null adds no reviewers. The old code threw on it (`labeled.terminals`
+      // of null, outside hcSafe's try): spec-review crashed with exit 1 before any launch.
+      ["JSON null from both queries", null, null, ""],
+      ["JSON null from the labeled query", null, WITH_BAD, "term-r2"],
     ] as [string, unknown, unknown, string][]) {
       const got = find(labeled, plain).found;
       if (got !== want) return `findLiveReviewers with ${label}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`;
     }
-    return null;
+    return checkStaleReviewerCleanup();
   });
+}
+
+/**
+ * review() removes each live reviewer of the same spec from another round (`hc kill` + `hc rm` of its address,
+ * or else its name). PR §5 #19: an entry with neither (missing or empty) is not cleaned up, because there is
+ * nothing to address; the old code ran `hc kill undefined` / `hc rm undefined` (or `hc kill ""`). The review
+ * then runs as usual: one pass, the reviewer asks a question, exit 3.
+ */
+function checkStaleReviewerCleanup(): string | null {
+  const labels = { role: "spec-reviewer", spec: "001-demo" };
+  const pass = ["run", "wait --json --timeout 180 term-r1", "get term-r1 --json"];
+  for (const [label, entry, before] of [
+    ["no address and no name", { state: "live", labels }, []],
+    ["empty address and empty name", { address: "", name: "", state: "live", labels }, []],
+    // Controls, as before: a stale reviewer is removed by its address, or by its name when it has no address.
+    ["a stale reviewer with an address", { address: "term-s0", name: "spec-rev-001-demo-r0", state: "live", labels }, ["kill term-s0", "rm term-s0"]],
+    ["a stale reviewer with only a name", { name: "spec-rev-001-demo-r0", state: "live", labels }, ["kill spec-rev-001-demo-r0", "rm spec-rev-001-demo-r0"]],
+  ] as [string, Record<string, unknown>, string[]][]) {
+    const run = runWithFakeHc("fleet/spec-review.ts", ["review", "--spec", "{work}/specs/001-demo", "--local", "--round", "1", "--fleet", "demo"], {
+      ls: VALID_EMPTY,
+      lsLabeled: JSON.stringify({ terminals: [entry] }),
+      isolate: true,
+      gitInit: true,
+      workFiles: { "specs/001-demo/spec.md": "# Demo spec\n" },
+      replies: { run: '{"address":"term-r1","first_message":{"sent":true}}', wait: '{"state":"live"}', get: '{"address":"term-r1","state":"live","status":"blocked"}', read: "demo screen" },
+    });
+    const calls = run.hcCalls.filter((c) => !c.startsWith("ls ")).map((c) => (c.startsWith("run ") ? "run" : c));
+    const want = [...before, ...pass];
+    if (run.status !== 3 || JSON.stringify(calls) !== JSON.stringify(want) || !run.stderr.includes("the reviewer has a question in hc terminal term-r1")) {
+      return `review with a live labeled reviewer of another round (${label}): exit ${run.status}, hc ${JSON.stringify(calls)}, want ${JSON.stringify(want)}, stderr ${JSON.stringify(run.stderr.trim().slice(0, 300))}`;
+    }
+  }
+  return null;
 }
 
 function checkFleetViewTui(check: CheckFn): void {
@@ -308,9 +359,29 @@ function checkFleetViewTui(check: CheckFn): void {
     if (!machines.text.includes("[hc:term-b2]") || unreadable(machines.text) !== "1" || machines.text.includes("hc unavailable")) {
       return `TUI with a non-array machines field:\n${machines.text.slice(0, 1200)}`;
     }
-    // Wholly unusable reply: "hc unavailable", as before.
-    const unusable = frame(fixture("hc-ls.invalid.terminals-not-array.json").text);
-    if (!unusable.text.includes("hc unavailable") || unusable.text.includes("[hc:")) return `TUI with an unusable hc ls:\n${unusable.text.slice(0, 1200)}`;
+    // PR §5 #6: an entry that is exactly null is skipped and not counted; a null `machines` entry is counted. The old
+    // code crashed on both while drawing the frame (`t.template` / `m.state` of null: exit 1, no frame).
+    const blocked = { address: "term-b2", name: "demo-lane-1", state: "live", status: "blocked" };
+    const nullEntry = frame(JSON.stringify({ terminals: [null, blocked] }));
+    if (nullEntry.run.status !== 0 || !nullEntry.text.includes("[hc:term-b2]") || !/1 live · 0 shells/.test(nullEntry.text) || unreadable(nullEntry.text) !== null) {
+      return `TUI with a null hc ls entry: exit ${nullEntry.run.status}\n${nullEntry.text.slice(0, 1200)}`;
+    }
+    const nullMachine = frame(JSON.stringify({ machines: [null], terminals: [blocked] }));
+    if (nullMachine.run.status !== 0 || !nullMachine.text.includes("[hc:term-b2]") || unreadable(nullMachine.text) !== "1") {
+      return `TUI with a null machines entry: exit ${nullMachine.run.status}\n${nullMachine.text.slice(0, 1200)}`;
+    }
+    // Wholly unusable reply: "hc unavailable", as for no reply or text. PR §5 #6: for JSON whose `terminals` is not an
+    // array, the old code showed an empty agent list ("0 live · 0 shells") with no warning. JSON null: as before.
+    for (const [label, ls] of [
+      ["terminals not an array", fixture("hc-ls.invalid.terminals-not-array.json").text],
+      ["a top-level array", "[]"],
+      ["an object without terminals", "{}"],
+      ["a number", "5"],
+      ["JSON null", "null"],
+    ] as [string, string][]) {
+      const unusable = frame(ls);
+      if (!unusable.text.includes("hc unavailable") || unusable.text.includes("[hc:")) return `TUI with an unusable hc ls (${label}):\n${unusable.text.slice(0, 1200)}`;
+    }
     // Valid reply, and drift in fields the TUI never reads (parent, labels, turn): no skip line.
     const drift = JSON.stringify({
       terminals: [{ address: "term-b2", name: "demo-lane-1", agent: "claude", state: "live", status: "blocked", parent: 7, turn: "3", labels: { lane: 1 } }],

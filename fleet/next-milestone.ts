@@ -30,7 +30,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { decodeHcLsFor, parseHcOutput, readHcLaunch, type HcTerminalView } from "./hc-contract.ts";
+import { decodeHcLsEntries, decodeHcLsFor, parseHcOutput, readHcLaunch, type HcTerminalView } from "./hc-contract.ts";
 import { resolveStatePath, updateStateFile, withFileLock, type Lane } from "./state.ts";
 import {
   USER_WORKSPACES_PATH,
@@ -208,6 +208,8 @@ type GuardLs = { kind: "ok"; terminals: GuardTerminal[] } | { kind: "unavailable
  * exit, timeout) is "unavailable", which keeps the old behavior (nothing live).
  * An unusable reply, or ONE entry that breaks a field the guard reads, is
  * "invalid": that entry could be the duplicate, so the caller refuses to launch.
+ * An entry that is exactly null is unreadable too (decodeHcLsFor skips it), so it
+ * is "invalid" as well.
  */
 function hcLsForGuard(args: string[]): GuardLs {
   let out: string;
@@ -216,7 +218,12 @@ function hcLsForGuard(args: string[]): GuardLs {
   } catch {
     return { kind: "unavailable" };
   }
-  const res = parseHcOutput(out, (value) => decodeHcLsFor(value, GUARD_READS));
+  const res = parseHcOutput(out, (value) => {
+    const entries = decodeHcLsEntries(value);
+    const nullAt = entries.ok ? entries.value.indexOf(null) : -1;
+    if (nullAt >= 0) return { ok: false, error: `hc ls: terminals[${nullAt}] must be an object, got null` };
+    return decodeHcLsFor(value, GUARD_READS);
+  });
   if (!res.ok) return { kind: "invalid", error: res.error };
   const [bad] = res.value.bad;
   return bad ? { kind: "invalid", error: bad.error } : { kind: "ok", terminals: res.value.terminals };

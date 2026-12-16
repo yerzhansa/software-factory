@@ -43,6 +43,7 @@ import {
 import { collectNeedsYouItems } from "../../herdr-plugin/bin/fleet-view-tui.ts";
 import { checkHcCallSites } from "./check-hc-call-sites.ts";
 import { checkHcReplySites } from "./check-hc-reply-sites.ts";
+import { runWithFakeHc } from "./fake-hc.ts";
 import { fixture, hcFixtures, type HcFixture } from "./hc-fixtures.ts";
 
 type CheckResult = { name: string; passed: boolean; counterexample: string | null };
@@ -473,6 +474,19 @@ check("RegistryWorkspacesIgnoresNonObject", () => {
   }
   const ok = registryWorkspaces({ workspaces: { demo: { path: "/srv/demo" } } });
   if (ok.demo?.path !== "/srv/demo") return `registryWorkspaces dropped a valid entry: ${JSON.stringify(ok)}`;
+  // Unchanged: a private repo config (~/.fleet/repos/<id>.json) that is any other truthy JSON value (here 5 or
+  // true) is still an entry with only its id, as in the JS original: the alias resolves, and --list shows it.
+  for (const value of ["5", "true"]) {
+    const homeFiles = { ".fleet/repos/demo.json": value };
+    const alias = runWithFakeHc("fleet/resolve-workspace.ts", ["--workspace", "demo", "--cwd", "{work}"], { ls: null, homeFiles, isolate: true });
+    if (alias.status !== 0 || !/"id": "demo"/.test(alias.stdout) || !/"source": "private-config"/.test(alias.stdout)) {
+      return `resolve-workspace --workspace demo with repos/demo.json = ${value}: exit ${alias.status} ${alias.stderr.split("\n").find((l) => l.includes("Error")) ?? ""}`;
+    }
+    const list = runWithFakeHc("fleet/resolve-workspace.ts", ["--list"], { ls: null, homeFiles, isolate: true });
+    if (list.status !== 0 || JSON.stringify(JSON.parse(list.stdout)) !== '{"demo":{"id":"demo"}}') {
+      return `resolve-workspace --list with repos/demo.json = ${value}: exit ${list.status} ${list.stdout.trim().slice(0, 200)}`;
+    }
+  }
   return null;
 });
 

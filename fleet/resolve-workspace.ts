@@ -125,10 +125,6 @@ function isPathIgnoredByGit(repoRoot: string, relPath: string): boolean {
   return false;
 }
 
-function asEntry(value: unknown): WorkspaceEntry | null {
-  return typeof value === "object" && value !== null ? (value as WorkspaceEntry) : null;
-}
-
 /** The `workspaces` map of a registry file, or {} (the JS original's `?.workspaces || {}`). */
 export function registryWorkspaces(data: unknown): Registry {
   const ws = typeof data === "object" && data !== null ? (data as { workspaces?: unknown }).workspaces : undefined;
@@ -140,7 +136,9 @@ function loadPrivateRepoConfigs(): Record<string, MatchedEntry> {
   if (fs.existsSync(REPOS_CONFIG_DIR)) {
     for (const file of fs.readdirSync(REPOS_CONFIG_DIR)) {
       if (!file.endsWith(".json")) continue;
-      const data = asEntry(readJsonSafe(path.join(REPOS_CONFIG_DIR, file)));
+      // Any truthy JSON value is an entry, as in the JS original. Every WorkspaceEntry field is optional, so a
+      // non-object (5, true, "x") reads as an entry with no fields: only its id below.
+      const data = readJsonSafe(path.join(REPOS_CONFIG_DIR, file)) as WorkspaceEntry | null;
       if (!data) continue;
       const id = data.id || path.basename(file, ".json");
       configs[id] = { id, ...data };

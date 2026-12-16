@@ -198,6 +198,7 @@ function getHcSnapshot(): HcSnapshot {
   }
   try {
     // A wholly unusable reply (not JSON, wrong top-level shape) is "hc unavailable", as a parse error always was.
+    // PR §5 #6: for JSON with a wrong top-level shape, the old code showed an empty agent list with no warning.
     // One entry with a broken field the panel reads is skipped and counted; the others are still shown.
     const parsed = parseHcJson(raw, (value) => decodeHcLsFor(value, TUI_READS));
     if (parsed === null) throw new Error("hc ls --json broke the contract");

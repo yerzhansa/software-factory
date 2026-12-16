@@ -388,7 +388,9 @@ async function review(values: SpecReviewValues): Promise<never> {
   const sameRoundLive = liveForTarget.find((t) => t.name === name) || null;
   for (const stale of liveForTarget) {
     if (stale !== sameRoundLive) {
-      cleanupTerminal(stale.address || stale.name || "");
+      // An entry with no address and no name (or both empty) has nothing to address: it is not cleaned up.
+      const target = stale.address || stale.name;
+      if (target) cleanupTerminal(target);
     }
   }
 
