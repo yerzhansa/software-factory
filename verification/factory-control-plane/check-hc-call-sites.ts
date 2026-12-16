@@ -9,7 +9,9 @@
  *     TUI "hc unavailable", spec-review finds no reviewers);
  *   - one entry breaks a field the site READS (hc-ls.invalid.one-bad-entry.json:
  *     a numeric `address`), or is not an object and not null (`0`, `"term-a1"`, `5`):
- *     each site takes its own fail-safe direction;
+ *     the site counts it, refuses, or skips it, and the entry takes no part in
+ *     anything else the site does (PR §5 #21: not listed, not in NEEDS YOU even when
+ *     blocked, not matched as a duplicate, not cleaned up, not resumed);
  *   - an entry changes a field the site never reads
  *     (hc-ls.invalid.unread-field-drift.json): the result must equal the old one.
  * "hc not runnable" (no hc, or hc exits non-zero) keeps the old behavior everywhere.
@@ -173,7 +175,10 @@ function checkDuplicateGuard(check: CheckFn): void {
     const args = ["--milestone", "M9: Demo", "--spec", "spec.md", "--cwd", "{work}", "--skip-governor"];
     const nm = (opts: FakeHcOptions, dryRun = true) =>
       runWithFakeHc("fleet/next-milestone.ts", dryRun ? [...args, "--dry-run"] : args, { workFiles: SPEC, ...opts });
-    const refused = (run: FakeHcRun) => run.status === 1 && /refusing to launch/.test(run.stderr) && !run.hcCalls.some((c) => c.startsWith("run"));
+    // The guard's own refusal, never the duplicate message ("already has a live hc terminal"), and no `hc run`.
+    const refused = (run: FakeHcRun) =>
+      run.status === 1 && /refusing to launch/.test(run.stderr) && !/already has a live hc terminal/.test(run.stderr) && !run.hcCalls.some((c) => c.startsWith("run"));
+    const liveDuplicate = { name: "fleet-m9-demo-abcd", agent: "claude", state: "live", status: "working", template: "orchestrator", labels: { role: "fleet", milestone: "m9-demo" } };
     const refusals: [string, FakeHcOptions][] = [
       ...UNUSABLE_LS.map(([label, ls]): [string, FakeHcOptions] => [label, { ls }]),
       ["one entry that cannot be decoded", { ls: ONE_BAD_ENTRY }],
@@ -189,6 +194,10 @@ function checkDuplicateGuard(check: CheckFn): void {
       ["a clean labeled reply and a falsy entry (false) in the plain reply", { lsLabeled: VALID_EMPTY, ls: lsOf(false) }],
       ["a clean labeled reply and a string entry in the plain reply", { lsLabeled: VALID_EMPTY, ls: lsOf("term-a1") }],
       ["a clean labeled reply and a number entry in the plain reply", { lsLabeled: VALID_EMPTY, ls: lsOf(5) }],
+      // PR §5 #21: a bad entry is never matched as the duplicate. Here the live milestone terminal's own entry has a
+      // numeric address: the guard gives its read refusal. The old code matched it ("already has a live hc terminal: 9",
+      // also exit 1, no launch).
+      ["a live duplicate whose own entry has a numeric address", { ls: lsOf({ ...liveDuplicate, address: 9 }) }],
     ];
     for (const [label, opts] of refusals) {
       const run = nm(opts);
@@ -203,6 +212,7 @@ function checkDuplicateGuard(check: CheckFn): void {
     for (const [label, opts] of [
       ["labeled hit", { ls: fixture("hc-ls.valid.live-milestone.json").text }],
       ["unlabeled hit", { lsLabeled: VALID_EMPTY, ls: fixture("hc-ls.valid.live-milestone.json").text }],
+      ["labeled hit, the same entry as above with a readable address", { ls: lsOf({ ...liveDuplicate, address: "term-m1" }) }],
     ] as [string, FakeHcOptions][]) {
       const dup = nm(opts);
       if (dup.status !== 1 || !/already has a live hc terminal: term-m1/.test(dup.stderr)) return `duplicate (${label}) not detected: ${dup.stderr.slice(0, 300)}`;
@@ -369,50 +379,124 @@ function checkStaleReviewerCleanup(): string | null {
   return null;
 }
 
+/** One `--once` frame of the TUI for `ls`, with one local fleet (so it never calls `gh`); `fleet` adds lanes or questions. */
+function tuiFrame(ls: string, fleet: Record<string, unknown> = {}): { run: FakeHcRun; text: string } {
+  const homeFiles = { ".fleet/fleets/demo.json": JSON.stringify({ fleetId: "demo", kind: "local", lanes: [], ...fleet }) };
+  const run = runWithFakeHc("herdr-plugin/bin/fleet-view-tui.ts", ["--once"], { ls, homeFiles });
+  // Strip ANSI colors before matching.
+  return { run, text: run.stdout.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "") };
+}
+
+/** The count on the frame's "N unreadable hc ls entries skipped" line, or null when there is no such line. */
+const unreadable = (text: string) => /(\d+) unreadable hc ls entr(?:y|ies) skipped/.exec(text)?.[1] ?? null;
+
+/** The NEEDS YOU count, the HC AGENTS counts and the `hc terminals:` footer count of a frame. */
+const tuiCounts = (text: string) => ({
+  open: /NEEDS YOU\D*(\d+) open/.exec(text)?.[1] ?? null,
+  agents: /(\d+ live · \d+ shells)/.exec(text)?.[1] ?? null,
+  footer: /hc terminals: (\d+)/.exec(text)?.[1] ?? null,
+});
+
+const hcGets = (run: FakeHcRun) => run.hcCalls.filter((c) => c.startsWith("get "));
+
+/**
+ * PR §5 #6, #21: a blocked agent whose OWN `hc ls` entry has a broken read field (here `template: 5`) is skipped like
+ * any bad entry. It is not in NEEDS YOU (with nothing else open, the panel says "Nothing needs you"), no `hc get` asks
+ * for its detail, it is not listed or counted under HC AGENTS or in the `hc terminals:` footer, and it covers no lane;
+ * only the unreadable line shows it. The old code listed it ("! [hc:term-b9] rev-9 (…)") after `hc get term-b9`.
+ */
+function checkTuiBlockedBadEntry(): string | null {
+  const blockedBad = (status: unknown) => ({ address: "term-b9", name: "rev-9", agent: "claude", state: "live", status, where: "local", cwd: "/srv/demo", template: 5 });
+  const worker = { address: "term-w3", name: "demo-lane-3", agent: "claude", state: "live", status: "working", template: "developer" };
+  // Both `status` forms: a string, and an object with a message (next to a readable worker, which is still shown).
+  for (const [label, ls, want] of [
+    ['status "blocked"', lsOf(blockedBad("blocked")), { agents: "0 live · 0 shells", footer: "0", shown: [] }],
+    ['status {state: "blocked", msg}, next to a readable worker', lsOf(blockedBad({ state: "blocked", msg: "Which file?" }), worker), { agents: "1 live · 0 shells", footer: "1", shown: ["term-w3"] }],
+  ] as [string, string, { agents: string; footer: string; shown: string[] }][]) {
+    const { run, text } = tuiFrame(ls);
+    const got = tuiCounts(text);
+    if (
+      run.status !== 0 ||
+      got.open !== "0" ||
+      !text.includes("Nothing needs you") ||
+      text.includes("[hc:term-b9]") ||
+      text.includes("Which file?") ||
+      unreadable(text) !== "1" ||
+      got.agents !== want.agents ||
+      got.footer !== want.footer ||
+      want.shown.some((s) => !text.includes(s)) ||
+      hcGets(run).length > 0
+    ) {
+      return `TUI with a blocked agent whose own entry has template 5 (${label}): exit ${run.status}, NEEDS YOU ${got.open} open, ${got.agents}, hc terminals ${got.footer}, hc ${JSON.stringify(run.hcCalls)}\n${text.slice(0, 1200)}`;
+    }
+  }
+  // It covers nothing either. A blocked fleet lane in that terminal is listed as a lane item (the old code hid it behind
+  // the hc item). With an open question that names the terminal, the question and the lane are both listed (the old code
+  // listed only the question: the question covered the terminal, and the terminal covered the lane).
+  const laneX = { id: "lane-x", title: "Demo lane X", status: "blocked", terminal: "term-b9", updatedAt: 1 };
+  const q1 = { id: "q1", text: "term-b9 asks: which file?", answered: false };
+  for (const [label, fleet, open, tags] of [
+    ["a blocked lane in that terminal", { lanes: [laneX] }, "1", ["[demo:lane-x]"]],
+    ["an open question that names it and a blocked lane in it", { lanes: [laneX], questions: [q1] }, "2", ["[demo:q1]", "[demo:lane-x]"]],
+  ] as [string, Record<string, unknown>, string, string[]][]) {
+    const { run, text } = tuiFrame(lsOf(blockedBad("blocked")), fleet);
+    const got = tuiCounts(text);
+    if (run.status !== 0 || got.open !== open || tags.some((t) => !text.includes(t)) || text.includes("[hc:term-b9]") || unreadable(text) !== "1" || hcGets(run).length > 0) {
+      return `TUI with a bad blocked entry and ${label}: exit ${run.status}, NEEDS YOU ${got.open} open, hc ${JSON.stringify(run.hcCalls)}\n${text.slice(0, 1200)}`;
+    }
+  }
+  // Control: the same agent with a readable entry is listed after `hc get` and covers its lane, as before.
+  const { run, text } = tuiFrame(lsOf({ ...blockedBad("blocked"), template: "developer" }), { lanes: [laneX] });
+  const got = tuiCounts(text);
+  if (got.open !== "1" || !text.includes("[hc:term-b9]") || text.includes("[demo:lane-x]") || JSON.stringify(hcGets(run)) !== '["get term-b9 --json"]' || unreadable(text) !== null) {
+    return `TUI with a readable blocked agent and a blocked lane in its terminal: exit ${run.status}, NEEDS YOU ${got.open} open, hc ${JSON.stringify(run.hcCalls)}\n${text.slice(0, 1200)}`;
+  }
+  return null;
+}
+
 function checkFleetViewTui(check: CheckFn): void {
   check("FleetViewTuiSkipsUnreadableHcEntries", () => {
-    // One local fleet, so the TUI never calls `gh`.
-    const homeFiles = { ".fleet/fleets/demo.json": JSON.stringify({ fleetId: "demo", kind: "local", lanes: [] }) };
-    const frame = (ls: string) => {
-      const run = runWithFakeHc("herdr-plugin/bin/fleet-view-tui.ts", ["--once"], { ls, homeFiles });
-      // Strip ANSI colors before matching.
-      return { run, text: run.stdout.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "") };
-    };
-    const unreadable = (text: string) => /(\d+) unreadable hc ls entr(?:y|ies) skipped/.exec(text)?.[1] ?? null;
-    // One bad entry: the other two agents stay, the blocked one still needs you, and one line counts the skip.
-    const bad = frame(ONE_BAD_ENTRY);
+    // One bad entry: the other two agents stay, the readable blocked one still needs you, and one line counts the skip.
+    const bad = tuiFrame(ONE_BAD_ENTRY);
     if (bad.run.status !== 0 || !bad.text.includes("[hc:term-w2]") || !/2 live · 0 shells/.test(bad.text) || unreadable(bad.text) !== "1" || bad.text.includes("hc unavailable")) {
       return `TUI with one bad hc ls entry: exit ${bad.run.status}\n${bad.text.slice(0, 1200)}`;
     }
     // A `machines` field that is not an array is counted too (the old code used [] silently); terminals still show.
-    const machines = frame(JSON.stringify({ machines: "local", terminals: [{ address: "term-b2", name: "demo-lane-1", state: "live", status: "blocked" }] }));
+    const machines = tuiFrame(JSON.stringify({ machines: "local", terminals: [{ address: "term-b2", name: "demo-lane-1", state: "live", status: "blocked" }] }));
     if (!machines.text.includes("[hc:term-b2]") || unreadable(machines.text) !== "1" || machines.text.includes("hc unavailable")) {
       return `TUI with a non-array machines field:\n${machines.text.slice(0, 1200)}`;
     }
     // PR §5 #6: an entry that is exactly null is skipped and not counted; a null `machines` entry is counted. The old
     // code crashed on both while drawing the frame (`t.template` / `m.state` of null: exit 1, no frame).
     const blocked = { address: "term-b2", name: "demo-lane-1", state: "live", status: "blocked" };
-    const nullEntry = frame(JSON.stringify({ terminals: [null, blocked] }));
+    const nullEntry = tuiFrame(JSON.stringify({ terminals: [null, blocked] }));
     if (nullEntry.run.status !== 0 || !nullEntry.text.includes("[hc:term-b2]") || !/1 live · 0 shells/.test(nullEntry.text) || unreadable(nullEntry.text) !== null) {
       return `TUI with a null hc ls entry: exit ${nullEntry.run.status}\n${nullEntry.text.slice(0, 1200)}`;
     }
-    const nullMachine = frame(JSON.stringify({ machines: [null], terminals: [blocked] }));
+    const nullMachine = tuiFrame(JSON.stringify({ machines: [null], terminals: [blocked] }));
     if (nullMachine.run.status !== 0 || !nullMachine.text.includes("[hc:term-b2]") || unreadable(nullMachine.text) !== "1") {
       return `TUI with a null machines entry: exit ${nullMachine.run.status}\n${nullMachine.text.slice(0, 1200)}`;
     }
     // PR §5 #20: an entry that is not an object and not null is skipped and counted. The old code counted it as a shell
     // ("1 live · 1 shells", no skip line).
     for (const [label, odd] of [["a falsy entry (0)", 0], ["a string entry", "term-a1"]] as [string, unknown][]) {
-      const nonObject = frame(lsOf(odd, blocked));
+      const nonObject = tuiFrame(lsOf(odd, blocked));
       if (nonObject.run.status !== 0 || !nonObject.text.includes("[hc:term-b2]") || !/1 live · 0 shells/.test(nonObject.text) || unreadable(nonObject.text) !== "1") {
         return `TUI with ${label} next to a blocked agent: exit ${nonObject.run.status}\n${nonObject.text.slice(0, 1200)}`;
       }
     }
     // PR §5 #6: a machines entry with a broken field is counted, not shown. The old code showed it ("remote: 5").
-    const badMachine = frame(JSON.stringify({ machines: [{ name: 5, state: "connected" }], terminals: [blocked] }));
+    const badMachine = tuiFrame(JSON.stringify({ machines: [{ name: 5, state: "connected" }], terminals: [blocked] }));
     if (badMachine.run.status !== 0 || !badMachine.text.includes("[hc:term-b2]") || unreadable(badMachine.text) !== "1" || badMachine.text.includes("remote:")) {
       return `TUI with a machines entry whose name is a number: exit ${badMachine.run.status}\n${badMachine.text.slice(0, 1200)}`;
     }
+    // PR §5 #6: a machines entry that is not an object (here 5) is counted too. The old code ignored it silently.
+    const oddMachine = tuiFrame(JSON.stringify({ machines: [5], terminals: [blocked] }));
+    if (oddMachine.run.status !== 0 || !oddMachine.text.includes("[hc:term-b2]") || unreadable(oddMachine.text) !== "1" || oddMachine.text.includes("remote:")) {
+      return `TUI with a machines entry that is a number: exit ${oddMachine.run.status}\n${oddMachine.text.slice(0, 1200)}`;
+    }
+    const blockedBadEntry = checkTuiBlockedBadEntry();
+    if (blockedBadEntry) return blockedBadEntry;
     // Wholly unusable reply: "hc unavailable", as for no reply or text. PR §5 #6: for JSON whose `terminals` is not an
     // array, the old code showed an empty agent list ("0 live · 0 shells") with no warning. JSON null: as before.
     for (const [label, ls] of [
@@ -422,7 +506,7 @@ function checkFleetViewTui(check: CheckFn): void {
       ["a number", "5"],
       ["JSON null", "null"],
     ] as [string, string][]) {
-      const unusable = frame(ls);
+      const unusable = tuiFrame(ls);
       if (!unusable.text.includes("hc unavailable") || unusable.text.includes("[hc:")) return `TUI with an unusable hc ls (${label}):\n${unusable.text.slice(0, 1200)}`;
     }
     // Valid reply, and drift in fields the TUI never reads (parent, labels, turn): no skip line.
@@ -430,7 +514,7 @@ function checkFleetViewTui(check: CheckFn): void {
       terminals: [{ address: "term-b2", name: "demo-lane-1", agent: "claude", state: "live", status: "blocked", parent: 7, turn: "3", labels: { lane: 1 } }],
     });
     for (const [label, ls] of [["valid", VALID_STRING], ["unread-field drift", drift]] as [string, string][]) {
-      const ok = frame(ls);
+      const ok = tuiFrame(ls);
       if (!ok.text.includes("[hc:term-b2]") || unreadable(ok.text) !== null || ok.text.includes("hc unavailable")) {
         return `TUI with a ${label} hc ls:\n${ok.text.slice(0, 1200)}`;
       }
