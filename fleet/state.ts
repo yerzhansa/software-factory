@@ -8,21 +8,21 @@
  *   - `verification/factory-control-plane/VerificationGateAndMessaging.tla` (SHA-stamped gates, no premature ready)
  *
  * Usage:
- *   node fleet/state.mjs [--fleet <id>] set-target --workspace <id> [--kind code|local] [--repo owner/repo] [--cwd <dir>] [--milestone "<text>"] [--coordinator <hc-id>]
- *   node fleet/state.mjs [--fleet <id>] set-orch   --status working|idle [--model "Opus 5.5 high"] [--pane <hc-id>]
- *   node fleet/state.mjs [--fleet <id>] set-lane   --id <id> --title "<title>" --status queued|running|verifying|blocked|failed|stale|done [--note "<note>"] [--terminal <hc-id>]
- *   node fleet/state.mjs [--fleet <id>] remove-lane --id <id>
- *   node fleet/state.mjs [--fleet <id>] set-gate   --gate <name> --status pass|fail|skipped --sha <headSha> [--report <path>] [--note "<text>"]
- *   node fleet/state.mjs [--fleet <id>] carry-gate --gate <name> --to <headSha> --reason "<why untouched>" [--from <prevSha>]
- *   node fleet/state.mjs [--fleet <id>] check-ready --sha <headSha> [--ui] [--models] [--no-e2e] [--no-formal]
- *   node fleet/state.mjs [--fleet <id>] ask        --id <id> --text "<question>"
- *   node fleet/state.mjs [--fleet <id>] answer     --id <id>
- *   node fleet/state.mjs [--fleet <id>] set-cron   --name "<name>" --schedule "<cron>" --status active|paused
- *   node fleet/state.mjs [--fleet <id>] clear-crons
- *   node fleet/state.mjs [--fleet <id>] reconcile  (syncs running lanes against live `hc ls --json` INSIDE the fleet lock)
- *   node fleet/state.mjs [--fleet <id>] show
- *   node fleet/state.mjs list
- *   node fleet/state.mjs archive --fleet <id>
+ *   node fleet/state.ts [--fleet <id>] set-target --workspace <id> [--kind code|local] [--repo owner/repo] [--cwd <dir>] [--milestone "<text>"] [--coordinator <hc-id>]
+ *   node fleet/state.ts [--fleet <id>] set-orch   --status working|idle [--model "Opus 5.5 high"] [--pane <hc-id>]
+ *   node fleet/state.ts [--fleet <id>] set-lane   --id <id> --title "<title>" --status queued|running|verifying|blocked|failed|stale|done [--note "<note>"] [--terminal <hc-id>]
+ *   node fleet/state.ts [--fleet <id>] remove-lane --id <id>
+ *   node fleet/state.ts [--fleet <id>] set-gate   --gate <name> --status pass|fail|skipped --sha <headSha> [--report <path>] [--note "<text>"]
+ *   node fleet/state.ts [--fleet <id>] carry-gate --gate <name> --to <headSha> --reason "<why untouched>" [--from <prevSha>]
+ *   node fleet/state.ts [--fleet <id>] check-ready --sha <headSha> [--ui] [--models] [--no-e2e] [--no-formal]
+ *   node fleet/state.ts [--fleet <id>] ask        --id <id> --text "<question>"
+ *   node fleet/state.ts [--fleet <id>] answer     --id <id>
+ *   node fleet/state.ts [--fleet <id>] set-cron   --name "<name>" --schedule "<cron>" --status active|paused
+ *   node fleet/state.ts [--fleet <id>] clear-crons
+ *   node fleet/state.ts [--fleet <id>] reconcile  (syncs running lanes against live `hc ls --json` INSIDE the fleet lock)
+ *   node fleet/state.ts [--fleet <id>] show
+ *   node fleet/state.ts list
+ *   node fleet/state.ts archive --fleet <id>
  */
 
 import { execFileSync } from "node:child_process";
@@ -31,10 +31,74 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { FLEET_HOME, resolveWorkspace, slugifyId } from "./resolve-workspace.mjs";
+import { decodeHcLs, parseHcJson, type HcTerminal } from "./hc-contract.ts";
+import { FLEET_HOME, resolveWorkspace, slugifyId } from "./resolve-workspace.ts";
+
+/** A string that is known not to be empty (made only by `nonEmpty` / `isNonEmpty`). */
+export type NonEmpty<T extends string = string> = T & { readonly __nonEmpty: true };
+
+/** A fleet state file path. Never "": an empty path used to fall back to some other fleet's file. */
+export type StatePath = NonEmpty;
+
+export function isNonEmpty<T extends string>(value: T): value is NonEmpty<T> {
+  return value.length > 0;
+}
+
+/** Returns `value` as NonEmpty, or throws when it is "" (or not a string at run time). */
+export function nonEmpty<T extends string>(value: T, what = "value"): NonEmpty<T> {
+  if (typeof value !== "string" || !isNonEmpty(value)) {
+    throw new TypeError(`${what} must be a non-empty string, got ${JSON.stringify(value)}`);
+  }
+  return value;
+}
+
+export type LaneStatus = "queued" | "running" | "working" | "verifying" | "blocked" | "failed" | "stale" | "done" | (string & {});
+
+export type Lane = {
+  id: string;
+  title?: string;
+  status?: LaneStatus;
+  note?: string;
+  terminal?: string;
+  updatedAt?: number;
+  [extra: string]: unknown;
+};
+
+export type Gate = {
+  status: string;
+  sha?: string;
+  report?: string;
+  note?: string;
+  carriedFrom?: string;
+  carryReason?: string;
+  updatedAt?: number;
+};
+
+export type Question = { id: string; text: string; answered?: boolean; [extra: string]: unknown };
+export type Cron = { name: string; schedule: string; status?: string };
+
+export type FleetState = {
+  fleetId: string;
+  kind: string;
+  targetWorkspace: string;
+  targetRepo: string;
+  targetCwd: string;
+  milestone: string;
+  coordinatorPane: string;
+  orchestrator: { pane: string; status: string; model: string };
+  lanes: Lane[];
+  gates: Record<string, Gate>;
+  questions: Question[];
+  answeredCount: number;
+  crons: Cron[];
+  updatedAt: number;
+  [extra: string]: unknown;
+};
+
+export type FleetFile = { path: string; mtimeMs: number; state: FleetState };
 
 const FACTORY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const LEGACY_STATE_PATH = path.join(FACTORY, "fleet", "state.json");
+export const LEGACY_STATE_PATH: StatePath = nonEmpty(path.join(FACTORY, "fleet", "state.json"), "LEGACY_STATE_PATH");
 export const FLEETS_DIR = path.join(FLEET_HOME, "fleets");
 export const ARCHIVE_DIR = path.join(FLEET_HOME, "archive");
 
@@ -42,17 +106,19 @@ export const ARCHIVE_DIR = path.join(FLEET_HOME, "archive");
 export const DEFAULT_STATE_PATH = LEGACY_STATE_PATH;
 
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
-function sleepSync(ms) {
+function sleepSync(ms: number): void {
   Atomics.wait(SLEEP_BUF, 0, 0, ms);
 }
 
-export function fleetFilePath(fleetId) {
-  return path.join(FLEETS_DIR, `${slugifyId(fleetId)}.json`);
+export function fleetFilePath(fleetId: string): StatePath {
+  return nonEmpty(path.join(FLEETS_DIR, `${slugifyId(fleetId)}.json`), "fleet file path");
 }
 
-export function resolveStatePath(explicitPath, { fleetId = "" } = {}) {
-  if (explicitPath) return explicitPath;
-  if (process.env.FLEET_STATE_FILE) return process.env.FLEET_STATE_FILE;
+/** Never returns "": each empty input (path, FLEET_STATE_FILE, fleet id, FLEET_ID) falls through. */
+export function resolveStatePath(explicitPath = "", { fleetId = "" }: { fleetId?: string } = {}): StatePath {
+  if (isNonEmpty(explicitPath)) return explicitPath;
+  const envFile = process.env.FLEET_STATE_FILE ?? "";
+  if (isNonEmpty(envFile)) return envFile;
   const chosenId = fleetId || process.env.FLEET_ID || "";
   if (chosenId) return fleetFilePath(chosenId);
   try {
@@ -66,7 +132,7 @@ export function resolveStatePath(explicitPath, { fleetId = "" } = {}) {
   return DEFAULT_STATE_PATH;
 }
 
-export function defaultState(fleetId = "") {
+export function defaultState(fleetId = ""): FleetState {
   return {
     fleetId: fleetId || "",
     kind: "code",
@@ -89,7 +155,11 @@ export function defaultState(fleetId = "") {
  * Cross-process atomic lock using POSIX mkdir with stale-lock recovery.
  * Guarantees serialized read-modify-write across concurrent Node processes.
  */
-export function withFileLock(lockDir, fn, { timeoutMs = 15_000, staleMs = 30_000 } = {}) {
+export function withFileLock<T>(
+  lockDir: string,
+  fn: () => T,
+  { timeoutMs = 15_000, staleMs = 30_000 }: { timeoutMs?: number; staleMs?: number } = {},
+): T {
   fs.mkdirSync(path.dirname(lockDir), { recursive: true });
   const deadline = Date.now() + timeoutMs;
   let acquired = false;
@@ -104,7 +174,7 @@ export function withFileLock(lockDir, fn, { timeoutMs = 15_000, staleMs = 30_000
       }
       break;
     } catch (err) {
-      if (err?.code !== "EEXIST") throw err;
+      if ((err as NodeJS.ErrnoException | null)?.code !== "EEXIST") throw err;
       try {
         const st = fs.statSync(lockDir);
         if (Date.now() - st.mtimeMs > staleMs) {
@@ -127,10 +197,15 @@ export function withFileLock(lockDir, fn, { timeoutMs = 15_000, staleMs = 30_000
   }
 }
 
-export function readStateUnlocked(statePath = resolveStatePath()) {
+/**
+ * Reads a fleet state file without the lock. A missing or unreadable file gives
+ * defaultState(). The file is this factory's own output, so a parsed object is
+ * trusted as FleetState (with array/object fields defaulted, as before).
+ */
+export function readStateUnlocked(statePath: string = resolveStatePath()): FleetState {
   const inferredId = path.basename(statePath, ".json");
   try {
-    const parsed = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    const parsed = JSON.parse(fs.readFileSync(statePath, "utf8")) as Partial<FleetState> | null;
     return {
       ...defaultState(inferredId),
       ...parsed,
@@ -145,7 +220,7 @@ export function readStateUnlocked(statePath = resolveStatePath()) {
   }
 }
 
-function writeStateUnlocked(state, statePath) {
+function writeStateUnlocked(state: FleetState, statePath: StatePath): void {
   fs.mkdirSync(path.dirname(statePath), { recursive: true });
   state.updatedAt = Date.now();
   const tmp = `${statePath}.${process.pid}.${Date.now()}.tmp`;
@@ -153,9 +228,13 @@ function writeStateUnlocked(state, statePath) {
   fs.renameSync(tmp, statePath);
 }
 
-/** Atomically reads, mutates, and replaces a fleet state file under its exclusive lock. */
-export function updateStateFile(mutator, statePath) {
-  const targetPath = statePath || resolveStatePath();
+/**
+ * Atomically reads, mutates, and replaces a fleet state file under its exclusive lock.
+ * `statePath` omitted (undefined) means resolveStatePath(). An empty string is
+ * rejected with a TypeError before any lock or write (NonEmpty guard).
+ */
+export function updateStateFile(mutator: (state: FleetState) => void, statePath?: StatePath): FleetState {
+  const targetPath = statePath === undefined ? resolveStatePath() : nonEmpty(statePath, "updateStateFile statePath");
   const lockDir = `${targetPath}.lock`;
   return withFileLock(lockDir, () => {
     const state = readStateUnlocked(targetPath);
@@ -165,8 +244,8 @@ export function updateStateFile(mutator, statePath) {
   });
 }
 
-export function listAllFleets({ fleetsDir = FLEETS_DIR, includeLegacy = true } = {}) {
-  const out = [];
+export function listAllFleets({ fleetsDir = FLEETS_DIR, includeLegacy = true }: { fleetsDir?: string; includeLegacy?: boolean } = {}): FleetFile[] {
+  const out: FleetFile[] = [];
   if (fs.existsSync(fleetsDir)) {
     for (const file of fs.readdirSync(fleetsDir).sort()) {
       if (!file.endsWith(".json")) continue;
@@ -182,7 +261,8 @@ export function listAllFleets({ fleetsDir = FLEETS_DIR, includeLegacy = true } =
   return out;
 }
 
-function fetchLiveHcTerminals() {
+/** Live terminals from `hc ls --json`, or null when hc fails or its JSON breaks the contract (then nothing is reconciled). */
+function fetchLiveHcTerminals(): HcTerminal[] | null {
   try {
     const raw = execFileSync("hc", ["ls", "--json"], {
       encoding: "utf8",
@@ -190,8 +270,7 @@ function fetchLiveHcTerminals() {
       timeout: 5_000,
     }).trim();
     if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed.terminals) ? parsed.terminals : [];
+    return parseHcJson(raw, decodeHcLs)?.terminals ?? null;
   } catch {
     return null;
   }
@@ -202,20 +281,23 @@ function fetchLiveHcTerminals() {
  * Acquires the fleet lock FIRST, then takes the `hc` snapshot INSIDE the lock
  * (proving ReconcileNeverKillsLiveLane in MultiFleetStore.tla).
  */
-export function reconcileFleet(statePath = resolveStatePath(), { getLiveTerminals = fetchLiveHcTerminals } = {}) {
-  let changed = [];
+export function reconcileFleet(
+  statePath: StatePath = resolveStatePath(),
+  { getLiveTerminals = fetchLiveHcTerminals }: { getLiveTerminals?: () => HcTerminal[] | null | undefined } = {},
+): { state: FleetState; reconciled: string[] } {
+  const changed: string[] = [];
   const state = updateStateFile((s) => {
     const liveTerms = getLiveTerminals();
     if (!Array.isArray(liveTerms)) return;
     const snapTs = Date.now();
-    const liveIds = new Set();
+    const liveIds = new Set<string>();
     for (const t of liveTerms) {
       if (!t || t.state === "finished") continue;
       if (t.address) liveIds.add(String(t.address));
       if (t.name) liveIds.add(String(t.name));
     }
     for (const lane of s.lanes) {
-      if (!["running", "working", "verifying"].includes(lane.status)) continue;
+      if (!["running", "working", "verifying"].includes(lane.status ?? "")) continue;
       const laneTs = Number(lane.updatedAt || 0);
       if (laneTs > snapTs) continue; // Timestamp fence
       const isLive =
@@ -237,7 +319,14 @@ export function reconcileFleet(statePath = resolveStatePath(), { getLiveTerminal
  * did not touch files in that gate's scope. Refuses if the gate has no prior pass, if `from`
  * does not match the recorded pass SHA, or if `reason` is empty.
  */
-export function carryForwardGate(state, { gate, from = "", to = "", reason = "" } = {}) {
+export type CarryResult =
+  | { ok: true; gate: string; carriedFrom: string; sha: string; reason: string }
+  | { ok: false; error: string };
+
+export function carryForwardGate(
+  state: Pick<FleetState, "gates">,
+  { gate, from = "", to = "", reason = "" }: { gate?: string; from?: string; to?: string; reason?: string } = {},
+): CarryResult {
   const cleanGate = String(gate || "").trim();
   const cleanTo = String(to || "").trim();
   const cleanFrom = String(from || "").trim();
@@ -280,10 +369,12 @@ export function carryForwardGate(state, { gate, from = "", to = "", reason = "" 
  * Checks VerificationGateAndMessaging.tla's NoPrematureReady invariant:
  * every required gate must have status === "pass" at the CURRENT headSha.
  */
+export type ReadyResult = { ok: boolean; sha: string; required: string[]; missing: string[]; stale: string[]; failed: string[] };
+
 export function checkReadyToMerge(
-  state,
-  { sha, ui = false, e2e = true, models = false, formal = true } = {},
-) {
+  state: Pick<FleetState, "gates">,
+  { sha, ui = false, e2e = true, models = false, formal = true }: { sha?: string; ui?: boolean; e2e?: boolean; models?: boolean; formal?: boolean } = {},
+): ReadyResult {
   const required = [
     "spec-verification",
     "regression-check",
@@ -294,9 +385,9 @@ export function checkReadyToMerge(
   if (models) required.push("local-subsystem-models");
   if (formal) required.push("formal-verification");
 
-  const missing = [];
-  const stale = [];
-  const failed = [];
+  const missing: string[] = [];
+  const stale: string[] = [];
+  const failed: string[] = [];
   for (const gateName of required) {
     const g = state.gates?.[gateName];
     if (!g) {
@@ -311,17 +402,20 @@ export function checkReadyToMerge(
   return { ok, sha: sha || "", required, missing, stale, failed };
 }
 
-function runCli() {
+function runCli(): void {
   const argv = process.argv.slice(2);
   let fleetFlag = "";
-  const cleaned = [];
+  const cleaned: string[] = [];
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--fleet" && argv[i + 1]) {
-      fleetFlag = argv[++i];
-    } else if (argv[i].startsWith("--fleet=")) {
-      fleetFlag = argv[i].slice("--fleet=".length);
+    const arg = argv[i] as string;
+    const next = argv[i + 1];
+    if (arg === "--fleet" && next) {
+      fleetFlag = next;
+      i++;
+    } else if (arg.startsWith("--fleet=")) {
+      fleetFlag = arg.slice("--fleet=".length);
     } else {
-      cleaned.push(argv[i]);
+      cleaned.push(arg);
     }
   }
 
@@ -339,7 +433,7 @@ function runCli() {
       kind: state.kind || "code",
       targetRepo: state.targetRepo,
       milestone: state.milestone,
-      activeLanes: state.lanes.filter((l) => ["running", "working", "verifying"].includes(l.status)).length,
+      activeLanes: state.lanes.filter((l) => ["running", "working", "verifying"].includes(l.status ?? "")).length,
       doneLanes: state.lanes.filter((l) => l.status === "done").length,
       openQuestions: state.questions.filter((q) => !q.answered).length,
       path: p,
@@ -451,26 +545,28 @@ function runCli() {
       }, statePath);
       break;
 
-    case "set-lane":
-      if (!values.id) {
+    case "set-lane": {
+      const laneId = values.id;
+      if (!laneId) {
         console.error("set-lane requires --id");
         process.exit(2);
       }
       updateStateFile((state) => {
-        const existing = state.lanes.find((l) => l.id === values.id);
-        const updated = {
-          id: values.id,
-          title: values.title ?? existing?.title ?? values.id,
+        const existing = state.lanes.find((l) => l.id === laneId);
+        const updated: Lane = {
+          id: laneId,
+          title: values.title ?? existing?.title ?? laneId,
           status: values.status ?? existing?.status ?? "queued",
           note: values.note ?? existing?.note ?? "",
           terminal: values.terminal ?? existing?.terminal ?? "",
           updatedAt: Date.now(),
         };
-        const idx = state.lanes.findIndex((l) => l.id === values.id);
+        const idx = state.lanes.findIndex((l) => l.id === laneId);
         if (idx >= 0) state.lanes[idx] = updated;
         else state.lanes.push(updated);
       }, statePath);
       break;
+    }
 
     case "remove-lane":
       if (!values.id) {
@@ -482,15 +578,17 @@ function runCli() {
       }, statePath);
       break;
 
-    case "set-gate":
-      if (!values.gate || !values.status) {
+    case "set-gate": {
+      const gateName = values.gate;
+      const gateStatus = values.status;
+      if (!gateName || !gateStatus) {
         console.error("set-gate requires --gate and --status");
         process.exit(2);
       }
       updateStateFile((state) => {
         state.gates ||= {};
-        state.gates[values.gate] = {
-          status: values.status,
+        state.gates[gateName] = {
+          status: gateStatus,
           sha: values.sha || "",
           report: values.report || "",
           note: values.note || "",
@@ -498,9 +596,10 @@ function runCli() {
         };
       }, statePath);
       break;
+    }
 
     case "carry-gate": {
-      let result = { ok: false, error: "carry-gate did not execute" };
+      let result: CarryResult = { ok: false, error: "carry-gate did not execute" };
       updateStateFile((state) => {
         result = carryForwardGate(state, {
           gate: values.gate || "",
@@ -514,16 +613,19 @@ function runCli() {
       break;
     }
 
-    case "ask":
-      if (!values.id || !values.text) {
+    case "ask": {
+      const qId = values.id;
+      const qText = values.text;
+      if (!qId || !qText) {
         console.error("ask requires --id and --text");
         process.exit(2);
       }
       updateStateFile((state) => {
-        state.questions = state.questions.filter((q) => q.id !== values.id);
-        state.questions.push({ id: values.id, text: values.text, answered: false });
+        state.questions = state.questions.filter((q) => q.id !== qId);
+        state.questions.push({ id: qId, text: qText, answered: false });
       }, statePath);
       break;
+    }
 
     case "answer":
       if (!values.id) {
@@ -538,16 +640,19 @@ function runCli() {
       }, statePath);
       break;
 
-    case "set-cron":
-      if (!values.name || !values.schedule) {
+    case "set-cron": {
+      const cronName = values.name;
+      const cronSchedule = values.schedule;
+      if (!cronName || !cronSchedule) {
         console.error("set-cron requires --name and --schedule");
         process.exit(2);
       }
       updateStateFile((state) => {
-        state.crons = (state.crons || []).filter((c) => c.name !== values.name);
-        state.crons.push({ name: values.name, schedule: values.schedule, status: values.status || "active" });
+        state.crons = (state.crons || []).filter((c) => c.name !== cronName);
+        state.crons.push({ name: cronName, schedule: cronSchedule, status: values.status || "active" });
       }, statePath);
       break;
+    }
 
     case "clear-crons":
       updateStateFile((state) => {

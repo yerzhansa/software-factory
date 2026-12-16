@@ -11,7 +11,7 @@
  *      - Falls back to `kind: "local"` (`gitAllowed: false`) for non-git personal folders.
  *
  * Usage:
- *   node fleet/resolve-workspace.mjs [--workspace <alias>] [--cwd <dir>]
+ *   node fleet/resolve-workspace.ts [--workspace <alias>] [--cwd <dir>]
  */
 
 import { execFileSync } from "node:child_process";
@@ -21,13 +21,58 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+/**
+ * One entry of a workspace registry: `~/.fleet/repos/<id>.json`, or a value of
+ * `workspaces` in `~/.fleet/workspaces.json` / `fleet/workspaces.json`.
+ * These are the operator's own local config files, so they are trusted as
+ * written (like the JS original did) once they parse to an object.
+ */
+export type WorkspaceEntry = {
+  id?: string;
+  path?: string;
+  kind?: string;
+  type?: string;
+  gitAllowed?: boolean;
+  githubRepo?: string;
+  worktreeDir?: string;
+  docsGitignored?: boolean;
+  specsGitignored?: boolean;
+  readOnStart?: string[];
+  stateFile?: string;
+  designSystem?: unknown;
+  defaultSpecDir?: string;
+  mobile?: boolean;
+};
+
+export type WorkspaceKind = "code" | "local";
+
+export type WorkspaceInfo = {
+  id: string;
+  kind: WorkspaceKind;
+  path: string;
+  githubRepo: string;
+  worktreeDir: string;
+  gitAllowed: boolean;
+  docsGitignored: boolean;
+  specsGitignored: boolean;
+  readOnStart: string[];
+  stateFile: string;
+  designSystem: unknown;
+  defaultSpecDir: string;
+  mobile: boolean;
+  source: "private-config" | "registry" | "auto+config" | "auto-git" | "local+config" | "auto-local";
+};
+
+type Registry = Record<string, WorkspaceEntry>;
+type MatchedEntry = WorkspaceEntry & { id: string };
+
 const FACTORY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LEGACY_WORKSPACES_PATH = path.join(FACTORY, "fleet", "workspaces.json");
 export const FLEET_HOME = process.env.FLEET_HOME || path.join(os.homedir(), ".fleet");
 export const USER_WORKSPACES_PATH = path.join(FLEET_HOME, "workspaces.json");
 export const REPOS_CONFIG_DIR = path.join(FLEET_HOME, "repos");
 
-export function slugifyId(raw) {
+export function slugifyId(raw: unknown): string {
   return (
     String(raw || "default")
       .toLowerCase()
@@ -37,7 +82,7 @@ export function slugifyId(raw) {
   );
 }
 
-function readJsonSafe(filePath) {
+function readJsonSafe(filePath: string): unknown {
   try {
     return JSON.parse(fs.readFileSync(filePath, "utf8"));
   } catch {
@@ -45,7 +90,7 @@ function readJsonSafe(filePath) {
   }
 }
 
-function gitSafe(cwd, args) {
+function gitSafe(cwd: string, args: string[]): string {
   try {
     return execFileSync("git", ["-C", cwd, ...args], {
       encoding: "utf8",
@@ -57,13 +102,13 @@ function gitSafe(cwd, args) {
   }
 }
 
-export function parseGithubRepo(remoteUrl) {
+export function parseGithubRepo(remoteUrl: string): string {
   if (!remoteUrl) return "";
   const m = remoteUrl.match(/github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?$/i);
-  return m ? m[1] : "";
+  return m?.[1] ?? "";
 }
 
-function isPathIgnoredByGit(repoRoot, relPath) {
+function isPathIgnoredByGit(repoRoot: string, relPath: string): boolean {
   const clean = String(relPath || "").replace(/\/+$/, "");
   const candidates = clean ? [clean, `${clean}/`, `${clean}/.ignore-probe`] : [relPath];
   for (const probe of candidates) {
@@ -80,12 +125,22 @@ function isPathIgnoredByGit(repoRoot, relPath) {
   return false;
 }
 
-function loadPrivateRepoConfigs() {
-  const configs = {};
+function asEntry(value: unknown): WorkspaceEntry | null {
+  return typeof value === "object" && value !== null ? (value as WorkspaceEntry) : null;
+}
+
+/** The `workspaces` map of a registry file, or {} (the JS original's `?.workspaces || {}`). */
+export function registryWorkspaces(data: unknown): Registry {
+  const ws = typeof data === "object" && data !== null ? (data as { workspaces?: unknown }).workspaces : undefined;
+  return ws && typeof ws === "object" ? (ws as Registry) : {};
+}
+
+function loadPrivateRepoConfigs(): Record<string, MatchedEntry> {
+  const configs: Record<string, MatchedEntry> = {};
   if (fs.existsSync(REPOS_CONFIG_DIR)) {
     for (const file of fs.readdirSync(REPOS_CONFIG_DIR)) {
       if (!file.endsWith(".json")) continue;
-      const data = readJsonSafe(path.join(REPOS_CONFIG_DIR, file));
+      const data = asEntry(readJsonSafe(path.join(REPOS_CONFIG_DIR, file)));
       if (!data) continue;
       const id = data.id || path.basename(file, ".json");
       configs[id] = { id, ...data };
@@ -94,19 +149,19 @@ function loadPrivateRepoConfigs() {
   return configs;
 }
 
-function loadLegacyRegistry() {
-  const localData = readJsonSafe(LEGACY_WORKSPACES_PATH)?.workspaces || {};
-  const userData = readJsonSafe(USER_WORKSPACES_PATH)?.workspaces || {};
+function loadLegacyRegistry(): Registry {
+  const localData = registryWorkspaces(readJsonSafe(LEGACY_WORKSPACES_PATH));
+  const userData = registryWorkspaces(readJsonSafe(USER_WORKSPACES_PATH));
   return { ...localData, ...userData };
 }
 
-function isInsideDir(parentDir, childDir) {
+function isInsideDir(parentDir: string, childDir: string): boolean {
   const rel = path.relative(path.resolve(parentDir), path.resolve(childDir));
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-function findBestMatchByPath(targetDir, entries) {
-  let best = null;
+function findBestMatchByPath(targetDir: string, entries: Registry): MatchedEntry | null {
+  let best: MatchedEntry | null = null;
   let bestLen = -1;
   for (const [id, entry] of Object.entries(entries)) {
     if (!entry?.path) continue;
@@ -119,15 +174,15 @@ function findBestMatchByPath(targetDir, entries) {
   return best;
 }
 
-function detectReadOnStart(rootDir) {
+function detectReadOnStart(rootDir: string): string[] {
   const candidates = ["CLAUDE.md", "AGENTS.md", "STATE.md"];
   return candidates.filter((rel) => fs.existsSync(path.join(rootDir, rel)));
 }
 
-export function resolveWorkspace({ workspace = "", cwd = process.cwd() } = {}) {
+export function resolveWorkspace({ workspace = "", cwd = process.cwd() }: { workspace?: string; cwd?: string } = {}): WorkspaceInfo {
   const privateConfigs = loadPrivateRepoConfigs();
   const legacyConfigs = loadLegacyRegistry();
-  const mergedRegistry = { ...legacyConfigs, ...privateConfigs };
+  const mergedRegistry: Registry = { ...legacyConfigs, ...privateConfigs };
 
   // 1. Named alias lookup
   if (workspace) {
@@ -220,11 +275,11 @@ export function resolveWorkspace({ workspace = "", cwd = process.cwd() } = {}) {
   };
 }
 
-export function listConfiguredAliases() {
+export function listConfiguredAliases(): Registry {
   return { ...loadLegacyRegistry(), ...loadPrivateRepoConfigs() };
 }
 
-function runCli() {
+function runCli(): void {
   const { values } = parseArgs({
     args: process.argv.slice(2),
     allowPositionals: true,
