@@ -369,24 +369,24 @@ check("NeedsYouSurfacesBlockedHcAndLanesWithoutDupes", () => {
   const items = collectNeedsYouItems({
     openQs: [],
     hcAgents: [
-      { address: "t81", name: "spec-rev-1571-r1", state: "live", status: "blocked" },
-      { address: "t82", name: "finished-agent", state: "finished", status: "blocked" },
-      { address: "t83", name: "working-agent", state: "live", status: "working" },
+      { address: "term-81", name: "spec-rev-1571-r1", state: "live", status: "blocked" },
+      { address: "term-82", name: "finished-agent", state: "finished", status: "blocked" },
+      { address: "term-83", name: "working-agent", state: "live", status: "working" },
     ],
-    blockedDetails: { t81: "approve plan" },
+    blockedDetails: { "term-81": "approve plan" },
     allLanes: [
       { fleetId: "demo-release", id: "release-0001", title: "Store submit", status: "blocked", note: "waiting on operator", terminal: "term-x6" },
       { fleetId: "demo-desktop", id: "epic", title: "Epic", status: "verifying", terminal: "term-z5" },
     ],
   });
-  if (items.length !== 2 || items[0]?.tag !== "hc:t81" || !items[0]?.text.includes("approve plan") || items[1]?.tag !== "demo-release:release-0001") {
+  if (items.length !== 2 || items[0]?.tag !== "hc:term-81" || !items[0]?.text.includes("approve plan") || items[1]?.tag !== "demo-release:release-0001") {
     return `collectNeedsYouItems missed blocked hc or lane: ${JSON.stringify(items)}`;
   }
   // Deduplicates when an open question already covers the blocked terminal or lane
   const deduped = collectNeedsYouItems({
-    openQs: [{ fleetId: "f1", id: "spec-1571", text: "Reviewer needs input in hc terminal t81 (spec-rev-1571-r1)" }],
-    hcAgents: [{ address: "t81", name: "spec-rev-1571-r1", state: "live", status: "blocked" }],
-    allLanes: [{ fleetId: "f1", id: "spec-1571", title: "Spec", status: "blocked", terminal: "t81" }],
+    openQs: [{ fleetId: "f1", id: "spec-1571", text: "Reviewer needs input in hc terminal term-81 (spec-rev-1571-r1)" }],
+    hcAgents: [{ address: "term-81", name: "spec-rev-1571-r1", state: "live", status: "blocked" }],
+    allLanes: [{ fleetId: "f1", id: "spec-1571", title: "Spec", status: "blocked", terminal: "term-81" }],
   });
   if (deduped.length !== 1 || deduped[0]?.kind !== "question") {
     return `collectNeedsYouItems produced duplicate entries: ${JSON.stringify(deduped)}`;

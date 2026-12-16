@@ -14,8 +14,9 @@
  * `{ app, kind, msg, state }`. Both are accepted; `normalizeHcStatus` turns
  * either into `{ state, kind, msg }`.
  *
- * The decoders check only the fields this factory reads. Unknown extra fields
- * are allowed (hc adds fields over time). `null` counts as an absent optional
+ * The decoders check only the fields this factory reads (types list a few more,
+ * such as `turn`, for documentation; those are not checked). Unknown extra
+ * fields are allowed (hc adds fields over time). `null` counts as an absent optional
  * field. A decoder never throws and never copies: on success it returns the
  * same object it was given, typed; on a contract violation it returns
  * `{ ok: false, error }` and each call site keeps its old parse-error fallback.
@@ -103,13 +104,12 @@ const TERMINAL_FIELDS: Record<string, FieldKind> = {
   parent: "string",
   cwd: "string",
   where: "string",
-  turn: "number",
   labels: "labels",
 };
 
 const MACHINE_FIELDS: Record<string, FieldKind> = { name: "string", state: "string" };
 
-const GET_FIELDS: Record<string, FieldKind> = { ...TERMINAL_FIELDS, reason: "string", exit_code: "number" };
+const GET_FIELDS: Record<string, FieldKind> = { ...TERMINAL_FIELDS, reason: "string" };
 
 const WAIT_FIELDS: Record<string, FieldKind> = { address: "string", state: "string", status: "status", reason: "string" };
 
