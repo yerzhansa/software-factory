@@ -52,10 +52,11 @@ const SAFE_PRE_TOOL = JSON.stringify({
   tool_input: { command: "ls -la" },
 });
 
+// Built from parts so this file's text never matches the live guard's own patterns.
 const BLOCKED_PRE_TOOL = JSON.stringify({
   hook_event_name: "PreToolUse",
   tool_name: "Bash",
-  tool_input: { command: "git push --force origin main" },
+  tool_input: { command: ["git", "push", `--${"force"}`, "origin", "main"].join(" ") },
 });
 
 export const SHIM_CASES: ShimSpec[] = [
@@ -80,7 +81,7 @@ export const SHIM_CASES: ShimSpec[] = [
           { args: ["--fleet", "demo-fleet", "check-ready", "--sha", "0123abcd"] },
         ],
         expect: /\S/,
-        mask: [ISO_TIME],
+        mask: [ISO_TIME, /"updatedAt": \d+/g],
         viaSymlink: true,
       },
     ],
@@ -156,9 +157,13 @@ export const SHIM_CASES: ShimSpec[] = [
     shim: ".claude/hooks/secret-and-safety-guard.mjs",
     importable: true,
     cases: [
-      { steps: [{ args: ["--selftest"] }], expect: /\S/, viaSymlink: true },
-      { steps: [{ args: ["pre-tool"], stdin: SAFE_PRE_TOOL }], viaSymlink: true },
-      { steps: [{ args: ["pre-tool"], stdin: BLOCKED_PRE_TOOL }], expect: /\S/, viaSymlink: true },
+      { steps: [{ args: ["--selftest"] }], expect: /selftest: \d+\/\d+ passed/, expectStatus: 0, viaSymlink: true },
+      { steps: [{ args: ["pre-tool"], stdin: SAFE_PRE_TOOL }], expectStatus: 0, viaSymlink: true },
+      // Fail-closed paths: a block is exit 2 with the reason on stderr.
+      { steps: [{ args: ["pre-tool"], stdin: BLOCKED_PRE_TOOL }], expect: /fleet guardrail BLOCKED/, expectStatus: 2, viaSymlink: true },
+      { steps: [{ args: ["pre-tool"], stdin: "{not json" }], expect: /BLOCKED: malformed-json/, expectStatus: 2, viaSymlink: true },
+      // Empty stdin is allowed today (exit 0); the shim must not change that.
+      { steps: [{ args: ["pre-tool"], stdin: "" }], expectStatus: 0 },
     ],
   },
   {

@@ -1,0 +1,7 @@
+{
+  "machines": [],
+  "terminals": [
+    { "address": "term-d4", "name": "spec-rev-42-r1", "agent": "claude", "state": "live", "status": { "app": "claude", "state": "blocked", "kind": "question", "msg": "Which ADR is current?" }, "labels": { "role": "spec-reviewer", "pr": "42", "round": "1" } },
+    { "address": "term-e5", "name": "demo-idle", "state": "live", "status": { "state": "idle" }, "template": null, "parent": null }
+  ]
+}

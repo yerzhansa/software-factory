@@ -1,0 +1,9 @@
+{
+  "hidden_finished": 1,
+  "machines": [{ "name": "local", "state": "up" }],
+  "terminals": [
+    { "address": "term-a1", "name": "demo-orchestrator", "agent": "claude", "cwd": "/srv/demo/app", "state": "live", "status": "working", "turn": 3, "where": "local", "labels": { "role": "orchestrator" } },
+    { "address": "term-b2", "name": "demo-lane-1", "agent": "claude", "cwd": "/srv/demo/app", "state": "live", "status": "blocked", "turn": 1, "where": "local", "template": "developer", "parent": "term-a1", "labels": { "lane": "lane-1" } },
+    { "address": "term-c3", "name": "demo-lane-2", "agent": "codex", "state": "finished", "status": "done", "parent": "term-a1" }
+  ]
+}

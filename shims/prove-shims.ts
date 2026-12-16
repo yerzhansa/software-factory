@@ -18,7 +18,7 @@
  *   4. Import parity: importing the shim from a non-shim `.mjs` entry gives the
  *      same export names as importing the `.ts` file, does not run the CLI, and
  *      leaves `process.argv[1]` alone (even with a decoy `.ts` sibling).
- *   5. Inventory: every `.mjs` file in the repo is a known shim.
+ *   5. Inventory: every tracked `.mjs` file is a known shim, and every known shim is tracked.
  *
  * Usage:
  *   node shims/prove-shims.ts                  # all shims; a missing .ts fails
@@ -233,19 +233,21 @@ function checkImports(spec: ShimSpec): void {
   ok(`${spec.shim}: import exposes the same ${viaTs.keys.length} export names and does not run the CLI`);
 }
 
-function listRepoMjs(dir: string, out: string[] = []): string[] {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === "node_modules" || entry.name === ".git" || entry.name === ".worktrees") continue;
-    const p = path.join(dir, entry.name);
-    if (entry.isDirectory()) listRepoMjs(p, out);
-    else if (entry.name.endsWith(".mjs")) out.push(path.relative(FACTORY, p).split(path.sep).join("/"));
-  }
-  return out;
+/** Tracked `.mjs` files only, so local untracked files (fleet/reviews/, docs/) never fail the check. */
+function listTrackedMjs(): string[] | null {
+  const r = spawnSync("git", ["ls-files", "-z", "--", "*.mjs"], { cwd: FACTORY, encoding: "utf8" });
+  if (r.status !== 0) return null;
+  return r.stdout.split("\0").filter(Boolean);
 }
 
 function checkInventory(): void {
   const known = new Set(SHIM_CASES.map((s) => s.shim));
-  const found = listRepoMjs(FACTORY).sort();
+  const tracked = listTrackedMjs();
+  if (tracked === null) {
+    console.log("  skip inventory: not a git checkout");
+    return;
+  }
+  const found = tracked.sort();
   const unknown = found.filter((f) => !known.has(f));
   const missing = [...known].filter((f) => !found.includes(f));
   if (unknown.length) fail(`inventory: .mjs files that are not known shims: ${unknown.join(", ")}`);

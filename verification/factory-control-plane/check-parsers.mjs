@@ -13,9 +13,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { buildReviewerName, missingFromSpec, normalizeHcStatus, readReport, resolveReviewTarget } from "../../fleet/spec-review.mjs";
 import { buildAgentName, slugify } from "../../fleet/next-milestone.mjs";
-import { carryForwardGate, checkReadyToMerge, updateStateFile } from "../../fleet/state.mjs";
+import { carryForwardGate, checkReadyToMerge, resolveStatePath, updateStateFile } from "../../fleet/state.mjs";
+import { decodeHcGet, decodeHcLs, decodeHcRunResult, decodeHcWait, parseHcJson } from "../../fleet/hc-contract.ts";
 import { clampPlaywrightWorkers } from "../../fleet/slot-lock.mjs";
 import { collectNeedsYouItems } from "../../herdr-plugin/bin/fleet-view-tui.mjs";
 
@@ -372,27 +374,137 @@ check("NeedsYouSurfacesBlockedHcAndLanesWithoutDupes", () => {
   return null;
 });
 
-// 11. Regression guard: updateStateFile with empty-string statePath falls back to resolveStatePath (never ENOENT rename to '')
-check("UpdateStateFileHandlesEmptyStatePath", () => {
+// 11. NonEmpty guard: an empty-string state path is rejected, never resolved to some other fleet file.
+//     (Before the TypeScript migration, "" silently fell back to resolveStatePath(); see PR body.)
+check("UpdateStateFileRejectsEmptyStatePath", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "state-empty-path-"));
   const tmpFile = path.join(tmpDir, "fleet.json");
-  const prevEnv = process.env.FLEET_STATE_FILE;
+  const prev = { FLEET_STATE_FILE: process.env.FLEET_STATE_FILE, FLEET_ID: process.env.FLEET_ID };
+  // Any fallback would land in this temp file, never in the real ~/.fleet.
   process.env.FLEET_STATE_FILE = tmpFile;
   try {
-    const st = updateStateFile((s) => {
-      s.milestone = "empty-path-check";
-    }, "");
-    if (st.milestone !== "empty-path-check" || !fs.existsSync(tmpFile)) {
-      return `updateStateFile(..., "") did not write fallback state file`;
+    let mutatorRan = false;
+    let threw = null;
+    try {
+      updateStateFile(() => {
+        mutatorRan = true;
+      }, "");
+    } catch (err) {
+      threw = err;
     }
+    if (!threw) return `updateStateFile(..., "") was not rejected${fs.existsSync(tmpFile) ? " (it wrote the fallback state file)" : ""}`;
+    if (!/non-empty/i.test(String(threw?.message))) return `updateStateFile(..., "") threw an unexpected error: ${threw?.message || threw}`;
+    if (mutatorRan || fs.existsSync(tmpFile)) return `updateStateFile(..., "") ran the mutator or wrote ${tmpFile}`;
+    // The CLI resolution path never produces "": empty --fleet, FLEET_ID and FLEET_STATE_FILE all fall through.
+    process.env.FLEET_STATE_FILE = "";
+    process.env.FLEET_ID = "";
+    const resolved = resolveStatePath("", { fleetId: "" });
+    if (typeof resolved !== "string" || resolved.length === 0) return `resolveStatePath("", { fleetId: "" }) => ${JSON.stringify(resolved)}`;
     return null;
-  } catch (err) {
-    return `updateStateFile(..., "") threw: ${err?.message || err}`;
   } finally {
-    if (prevEnv === undefined) delete process.env.FLEET_STATE_FILE;
-    else process.env.FLEET_STATE_FILE = prevEnv;
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+// 12-14. Runtime contract for hc JSON (`hc ls|get|wait|run --json`), backed by synthetic fixtures in fixtures/hc/.
+//        File names: <decoder>.<valid|invalid>.<case>.json. Valid fixtures decode to the same object;
+//        invalid fixtures are rejected with { ok: false } (a decoder never throws).
+const HC_FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "hc");
+const HC_DECODERS = { "hc-ls": decodeHcLs, "hc-get": decodeHcGet, "hc-wait": decodeHcWait, "hc-run": decodeHcRunResult };
+
+function hcFixtures() {
+  return fs
+    .readdirSync(HC_FIXTURES)
+    .filter((f) => f.endsWith(".json"))
+    .sort()
+    .map((file) => {
+      const [decoder, kind] = file.split(".");
+      const text = fs.readFileSync(path.join(HC_FIXTURES, file), "utf8");
+      return { file, decoder, kind, text, value: JSON.parse(text) };
+    });
+}
+
+function runDecoder(decode, value) {
+  try {
+    return decode(value);
+  } catch (err) {
+    return { threw: String(err?.message || err) };
+  }
+}
+
+check("HcJsonContractFixtures", () => {
+  const fixtures = hcFixtures();
+  for (const name of Object.keys(HC_DECODERS)) {
+    const own = fixtures.filter((f) => f.decoder === name);
+    if (!own.some((f) => f.kind === "valid") || !own.some((f) => f.kind === "invalid")) {
+      return `${name}: needs at least one valid and one invalid fixture`;
+    }
+  }
+  for (const f of fixtures) {
+    const decode = HC_DECODERS[f.decoder];
+    if (!decode || (f.kind !== "valid" && f.kind !== "invalid")) return `${f.file}: unknown fixture name`;
+    const res = runDecoder(decode, f.value);
+    if (res.threw !== undefined) return `${f.file}: decoder threw: ${res.threw}`;
+    if (f.kind === "valid" && (res.ok !== true || res.value !== f.value)) return `${f.file}: valid payload rejected: ${JSON.stringify(res)}`;
+    if (f.kind === "invalid" && (res.ok !== false || typeof res.error !== "string" || !res.error)) {
+      return `${f.file}: malformed payload accepted: ${JSON.stringify(res)}`;
+    }
+  }
+  // Each of ls/get/wait covers status as a string AND as a { state, kind, msg } object.
+  const statuses = (f) => (f.decoder === "hc-ls" ? f.value.terminals.map((t) => t.status) : [f.value.status]);
+  for (const name of ["hc-ls", "hc-get", "hc-wait"]) {
+    const all = fixtures.filter((f) => f.decoder === name && f.kind === "valid").flatMap(statuses);
+    if (!all.some((s) => typeof s === "string")) return `${name}: no valid fixture has status as a string`;
+    if (!all.some((s) => s && typeof s === "object" && typeof s.state === "string")) return `${name}: no valid fixture has status as an object`;
+  }
+  return null;
+});
+
+check("HcStatusFromDecodedPayloads", () => {
+  const byFile = Object.fromEntries(hcFixtures().map((f) => [f.file, f]));
+  const get = runDecoder(decodeHcGet, byFile["hc-get.valid.status-object.json"].value);
+  const st = get.ok ? normalizeHcStatus(get.value.status) : null;
+  if (!st || st.state !== "blocked" || st.kind !== "permission" || st.msg !== "Allow Bash: npm test?") {
+    return `hc get object status did not normalize: ${JSON.stringify(st)}`;
+  }
+  const ls = runDecoder(decodeHcLs, byFile["hc-ls.valid.status-string.json"].value);
+  const blocked = ls.ok ? ls.value.terminals.filter((t) => normalizeHcStatus(t.status).state === "blocked").map((t) => t.address) : null;
+  if (JSON.stringify(blocked) !== JSON.stringify(["term-b2"])) return `hc ls string status did not normalize: ${JSON.stringify(blocked)}`;
+  const wait = runDecoder(decodeHcWait, byFile["hc-wait.valid.blocked.json"].value);
+  const ws = wait.ok ? normalizeHcStatus(wait.value.status) : null;
+  if (!ws || ws.state !== "blocked" || ws.msg !== "Which ADR is current?" || wait.value.reason !== "blocked") {
+    return `hc wait object status did not normalize: ${JSON.stringify({ wait, ws })}`;
+  }
+  return null;
+});
+
+check("HcParseFallsBackOnBadOutput", () => {
+  const byFile = Object.fromEntries(hcFixtures().map((f) => [f.file, f]));
+  const cases = [
+    ["", decodeHcLs, null],
+    ["not json at all", decodeHcLs, null],
+    ["{ truncated", decodeHcGet, null],
+    [byFile["hc-ls.invalid.terminals-not-array.json"].text, decodeHcLs, null],
+    [byFile["hc-get.invalid.missing-address.json"].text, decodeHcGet, null],
+    [byFile["hc-wait.invalid.reason-number.json"].text, decodeHcWait, null],
+    [byFile["hc-run.invalid.sent-string.json"].text, decodeHcRunResult, null],
+  ];
+  for (const [raw, decode, want] of cases) {
+    let got;
+    try {
+      got = parseHcJson(raw, decode);
+    } catch (err) {
+      return `parseHcJson(${JSON.stringify(raw.slice(0, 40))}) threw: ${err?.message || err}`;
+    }
+    if (got !== want) return `parseHcJson(${JSON.stringify(raw.slice(0, 40))}) => ${JSON.stringify(got)}, want ${want}`;
+  }
+  const okLs = parseHcJson(byFile["hc-ls.valid.status-object.json"].text, decodeHcLs);
+  if (!okLs || okLs.terminals.length !== 2 || okLs.terminals[0].address !== "term-d4") return `parseHcJson valid ls => ${JSON.stringify(okLs)}`;
+  return null;
 });
 
 if (process.argv.includes("--json")) {

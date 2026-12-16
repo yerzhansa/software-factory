@@ -1,0 +1,15 @@
+{
+  "address": "term-d4",
+  "name": "spec-rev-42-r1",
+  "argv": ["claude"],
+  "cwd": "/srv/demo/app",
+  "state": "live",
+  "status": { "app": "claude", "state": "blocked", "kind": "permission", "msg": "Allow Bash: npm test?" },
+  "status_ms": 1700000000000,
+  "reason": null,
+  "exit_code": null,
+  "labels": { "role": "spec-reviewer", "pr": "42" },
+  "parent": "term-a1",
+  "template": "spec-reviewer",
+  "turn": 2
+}
