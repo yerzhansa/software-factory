@@ -47,18 +47,23 @@ run_check() {
   echo ""
   echo "Required tools:"
 
+  # Node >= 22.18 runs the .ts files directly (built-in type stripping, no build step).
   if command -v node >/dev/null 2>&1; then
-    local nver nmajor
-    nver="$(node -v 2>/dev/null || echo v0)"
+    local nver nmajor nminor
+    nver="$(node -v 2>/dev/null || echo v0.0.0)"
     nmajor="${nver#v}"
+    nminor="${nmajor#*.}"
     nmajor="${nmajor%%.*}"
-    if [ "${nmajor:-0}" -ge 22 ]; then
+    nminor="${nminor%%.*}"
+    case "$nmajor" in ''|*[!0-9]*) nmajor=0 ;; esac
+    case "$nminor" in ''|*[!0-9]*) nminor=0 ;; esac
+    if [ "$nmajor" -gt 22 ] || { [ "$nmajor" -eq 22 ] && [ "$nminor" -ge 18 ]; }; then
       ok "node $nver"
     else
-      miss "node $nver found (need Node.js >= 22)"
+      miss "node $nver found (need Node.js >= 22.18)"
     fi
   else
-    miss "node not found (install Node.js >= 22)"
+    miss "node not found (install Node.js >= 22.18)"
   fi
 
   if command -v git >/dev/null 2>&1; then
@@ -132,8 +137,17 @@ run_check() {
     miss "Herdr templates present ($tpl_ok/$tpl_total — run: ./install.sh)"
   fi
 
+  if [ -d "$REPO_DIR/node_modules" ]; then
+    ok "node_modules present in $REPO_DIR"
+  else
+    warn "node_modules missing in $REPO_DIR (run npm ci; needed only for the tsc step in fleet/check-factory.sh)"
+  fi
+
   if [ -f "$CLAUDE_SETTINGS" ]; then
-    if grep -q "secret-and-safety-guard.mjs" "$CLAUDE_SETTINGS"; then
+    # Cutover step 1: the .mjs shim still works. Step 2 deletes the shims and this .mjs branch.
+    if grep -qF "secret-and-safety-guard.mjs" "$CLAUDE_SETTINGS"; then
+      warn "safety hook uses the legacy .mjs shim path in $CLAUDE_SETTINGS; switch the hook to .ts"
+    elif grep -qF "secret-and-safety-guard.ts" "$CLAUDE_SETTINGS"; then
       ok "safety hook wired in $CLAUDE_SETTINGS"
     else
       warn "safety hook not wired in $CLAUDE_SETTINGS (see SETUP.md)"
@@ -151,7 +165,7 @@ run_check() {
   echo "Optional add-ons:"
 
   if command -v herdr >/dev/null 2>&1; then
-    if herdr plugin list 2>/dev/null | grep -q "software-factory.fleet-view"; then
+    if grep -qF "software-factory.fleet-view" <<<"$(herdr plugin list 2>/dev/null)"; then
       ok "Herdr plugin software-factory.fleet-view linked"
     else
       warn "Herdr CLI found, plugin not linked (run: herdr plugin link ~/.software-factory/herdr-plugin)"
