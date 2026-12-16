@@ -45,7 +45,7 @@ One global control plane that works from **any folder** — **1 thin Layer-1 Coo
 ### 3. Deterministic Safety Hooks & Formal Verification (`verification/`)
 - **Secret & Destructive-Action Guard** (`.claude/hooks/secret-and-safety-guard.ts`): `PreToolUse` + `UserPromptSubmit` hook blocking `.env*`/`.ssh`/`.aws` reads, literal secrets across all edit tools/prompts, recursive shell-wrapper destructive `rm`/git/DB/cloud commands, `gh pr merge --admin`, and mock-server env unsets.
 - **Formally Verified Control Plane (`bash fleet/check-factory.sh`):**
-  - **6 TLA+ / TLC models** (`StateStore`, `MultiFleetStore`, `SlotLock`, `VerificationGateAndMessaging`, `MilestoneHandoff`, `SpecReviewLifecycle`) + **8 real JS parser & gate property checks** (`check-parsers.ts`).
+  - **6 TLA+ / TLC models** (`StateStore`, `MultiFleetStore`, `SlotLock`, `VerificationGateAndMessaging`, `MilestoneHandoff`, `SpecReviewLifecycle`) + **23 real JS parser, `hc` contract and call-site checks** (`check-parsers.ts`).
   - **1,200+ combinatorial safety-guard bypass & non-interference tests** (`verification/safety-guard/verify-guard.ts`) + built-in selftests.
 - **Ready-to-Use Herdr Agent Templates (`herdr-templates/`):** 8 role templates (`coordinator`, `orchestrator`, `spec-author`, `spec-reviewer`, `developer`, `reviewer`, `tester`, `researcher`) linked by `./install.sh` into `~/.config/herdr-core/templates/`.
 

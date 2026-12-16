@@ -206,7 +206,7 @@ For headless HTML/DOM captures with `capture-playwright.ts`, ensure Playwright a
 
 Run `npm ci` once in `~/.software-factory` first: `check-factory.sh` type-checks the code with `tsc --noEmit` from `node_modules`. The factory itself has no runtime dependencies.
 
-Running `bash ~/.software-factory/fleet/check-factory.sh` runs `tsc --noEmit`, all 6 TLA+ models, 16 parser and `hc` contract checks, 1,237 safety-guard cases (on the `.ts` hook and through its `.mjs` shim), the built-in selftests, and the `.mjs` shim proof. To enable the TLA+ step, install Java 21+ and download `tla2tools.jar`, then set `TLA2TOOLS=/path/to/tla2tools.jar` (or place it where `verification/factory-control-plane/verify.ts` checks).
+Running `bash ~/.software-factory/fleet/check-factory.sh` runs `tsc --noEmit`, all 6 TLA+ models, 23 parser, `hc` contract and `hc` call-site checks, 1,237 safety-guard cases (on the `.ts` hook and through its `.mjs` shim), the built-in selftests, and the `.mjs` shim proof. To enable the TLA+ step, install Java 21+ and download `tla2tools.jar`, then set `TLA2TOOLS=/path/to/tla2tools.jar` (or place it where `verification/factory-control-plane/verify.ts` checks).
 
 ### Remote machine offload (`--on <machine>`)
 

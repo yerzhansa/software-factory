@@ -49,7 +49,7 @@ node ~/.software-factory/verification/safety-guard/verify-guard.ts --guard ~/.so
 node ~/.software-factory/.claude/hooks/secret-and-safety-guard.mjs --selftest
 ```
 
-`fleet/check-factory.sh` runs all four. Cutover step 2 deletes the shims and the two `.mjs` lines.
+`fleet/check-factory.sh` runs all four, and each selftest must print `selftest: 50/50 passed`: a shim that stops forwarding exits 0 with no output. Cutover step 2 deletes the shims and the two `.mjs` lines.
 
 Pass `--verbose` to list every failing input when diagnosing a regression:
 

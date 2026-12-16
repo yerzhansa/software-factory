@@ -10,6 +10,22 @@ if [ ! -x "$TSC" ]; then
   exit 1
 fi
 
+# Runs one selftest and requires its "selftest: N/N passed" line, so a silent exit 0 (for example a shim that
+# stopped forwarding to its .ts file) cannot pass.
+run_selftest() {
+  local out status=0
+  out="$("$@" 2>&1)" || status=$?
+  printf '%s\n' "$out"
+  if [ "$status" -ne 0 ]; then
+    echo "check-factory: selftest exited $status: $*" >&2
+    exit "$status"
+  fi
+  if ! grep -q 'selftest: \([0-9][0-9]*\)/\1 passed' <<<"$out"; then
+    echo "check-factory: no 'selftest: N/N passed' line from: $*" >&2
+    exit 1
+  fi
+}
+
 echo ""
 echo "[1/8] TypeScript strict typecheck (tsc --noEmit)..."
 (cd "$FACTORY" && "$TSC" --noEmit -p tsconfig.json)
@@ -26,17 +42,17 @@ node "$FACTORY/verification/safety-guard/verify-guard.ts" --guard "$FACTORY/.cla
 
 echo ""
 echo "[4/8] Safety guard built-in selftest (.ts and .mjs shim)..."
-node "$FACTORY/.claude/hooks/secret-and-safety-guard.ts" --selftest
-node "$FACTORY/.claude/hooks/secret-and-safety-guard.mjs" --selftest
+run_selftest node "$FACTORY/.claude/hooks/secret-and-safety-guard.ts" --selftest
+run_selftest node "$FACTORY/.claude/hooks/secret-and-safety-guard.mjs" --selftest
 
 echo ""
 echo "[5/8] Heavy slot-lock selftest..."
-node "$FACTORY/fleet/slot-lock.ts" --selftest
+run_selftest node "$FACTORY/fleet/slot-lock.ts" --selftest
 
 echo ""
 echo "[6/8] Spec review & next-milestone selftests..."
-node "$FACTORY/fleet/spec-review.ts" --selftest
-node "$FACTORY/fleet/next-milestone.ts" --selftest
+run_selftest node "$FACTORY/fleet/spec-review.ts" --selftest
+run_selftest node "$FACTORY/fleet/next-milestone.ts" --selftest
 
 echo ""
 echo "[7/8] Workspace auto-discovery & quota smoke..."

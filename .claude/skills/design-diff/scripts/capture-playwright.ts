@@ -218,8 +218,9 @@ async function runWcagAndOverflowAudit(page: PwPage): Promise<WcagAudit> {
       if (!m) return null;
       const parts = (m[1] ?? "").split(/[\s,/]+/).filter(Boolean).map(Number);
       if (parts.length < 3 || parts.some(Number.isNaN)) return null;
-      const [r = 0, g = 0, b = 0, a = 1] = parts;
-      return { r, g, b, a: parts.length >= 4 ? a : 1 };
+      // The length check above guarantees r, g and b; alpha is 1 when absent (no channel is ever defaulted to 0).
+      const [r, g, b, a = 1] = parts as [number, number, number, ...number[]];
+      return { r, g, b, a };
     };
     const composite = (fg: Rgba, bg: Rgba): Rgba => {
       const a = fg.a;
