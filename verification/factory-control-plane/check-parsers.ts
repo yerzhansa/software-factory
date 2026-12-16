@@ -40,6 +40,7 @@ import {
 } from "../../fleet/state.ts";
 import { collectNeedsYouItems } from "../../herdr-plugin/bin/fleet-view-tui.ts";
 import { checkHcCallSites } from "./check-hc-call-sites.ts";
+import { checkHcReplySites } from "./check-hc-reply-sites.ts";
 import { fixture, hcFixtures, type HcFixture } from "./hc-fixtures.ts";
 
 type CheckResult = { name: string; passed: boolean; counterexample: string | null };
@@ -576,6 +577,8 @@ check("HcLsForChecksOnlyReadFields", () => {
     ["drift, reads state/address/name", fixture("hc-ls.invalid.unread-field-drift.json").value, { fields: ["state", "address", "name"] }, "5 ok, bad [], badMachines 0"],
     ["drift, reads where", fixture("hc-ls.invalid.unread-field-drift.json").value, { fields: ["where"] }, "2 ok, bad [0,2,3], badMachines 0"],
     ["drift, reads label round", fixture("hc-ls.invalid.unread-field-drift.json").value, { fields: [], labels: ["round"] }, "2 ok, bad [0,2,3], badMachines 0"],
+    // `status` is read only through normalizeHcStatus, which takes any value: its sub-fields (here msg) never make an entry bad.
+    ["drift, reads status", fixture("hc-ls.invalid.unread-field-drift.json").value, { fields: ["status"] }, "5 ok, bad [], badMachines 0"],
     ["one bad entry, reads address", fixture("hc-ls.invalid.one-bad-entry.json").value, { fields: ["address"] }, "2 ok, bad [2], badMachines 0"],
     ["one bad entry, reads name only", fixture("hc-ls.invalid.one-bad-entry.json").value, { fields: ["name"] }, "3 ok, bad [], badMachines 0"],
     ["machines not an array", fixture("hc-ls.invalid.machines-not-array.json").value, ALL, "0 ok, bad [], badMachines 1"],
@@ -600,6 +603,10 @@ check("HcLsForChecksOnlyReadFields", () => {
 // 15-20. What each hc ls call site (governor, next-milestone guard, reconcile, spec-review, TUI) does with a bad
 //        reply, end to end with a fake `hc`: see check-hc-call-sites.ts.
 checkHcCallSites(check);
+
+// 21-25. What each hc run / get / wait call site (next-milestone launch, spec-review launch and wait loop, TUI
+//        blocked detail) does when fields it never reads drift, end to end with a fake `hc`: see check-hc-reply-sites.ts.
+checkHcReplySites(check);
 
 if (process.argv.includes("--json")) {
   console.log(JSON.stringify(results, null, 2));
