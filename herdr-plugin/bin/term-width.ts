@@ -1,0 +1,131 @@
+/**
+ * Terminal column width of a frame line, and clipping a line to a column limit.
+ * Zero dependencies. Used by fleet-view-tui.ts so no frame line is wider than the pane:
+ * a wider line wraps, and the extra rows push the top of the frame off the screen.
+ */
+
+const RESET = "\x1b[0m";
+const ELLIPSIS = "…";
+/** One whole CSI escape sequence (SGR colors, and any other CSI such as cursor or erase codes). */
+const CSI = /\x1b\[[0-?]*[ -/]*[@-~]/y;
+const ZWJ = 0x200d;
+const VS16 = 0xfe0f;
+
+/** Code points that take 0 columns: combining marks, zero-width joiners and spaces, variation selectors, tags. */
+const ZERO_WIDTH: readonly (readonly [number, number])[] = [
+  [0x0300, 0x036f], [0x0483, 0x0489], [0x0591, 0x05bd], [0x0610, 0x061a], [0x064b, 0x065f],
+  [0x1ab0, 0x1aff], [0x1dc0, 0x1dff], [0x200b, 0x200f], [0x2060, 0x2064], [0x20d0, 0x20ff],
+  [0xfe00, 0xfe0f], [0xfe20, 0xfe2f], [0xfeff, 0xfeff], [0xe0000, 0xe007f], [0xe0100, 0xe01ef],
+];
+
+/**
+ * Code points that take 2 columns: East Asian Wide and Fullwidth (CJK, Hangul, fullwidth forms) and emoji with
+ * default emoji presentation. The panel's own symbols (█ ░ ─ ♦ ● ○ ✓ ▶ ◎ ⏸ ◌ ✗ … ·) are NOT here, so they count 1.
+ * When unsure, a range is counted wide: counting too wide only clips a line early.
+ */
+const WIDE: readonly (readonly [number, number])[] = [
+  [0x1100, 0x115f], [0x231a, 0x231b], [0x2329, 0x232a], [0x23e9, 0x23ec], [0x23f0, 0x23f0], [0x23f3, 0x23f3],
+  [0x25fd, 0x25fe], [0x2614, 0x2615], [0x2648, 0x2653], [0x267f, 0x267f], [0x2693, 0x2693], [0x26a1, 0x26a1],
+  [0x26aa, 0x26ab], [0x26bd, 0x26be], [0x26c4, 0x26c5], [0x26ce, 0x26ce], [0x26d4, 0x26d4], [0x26ea, 0x26ea],
+  [0x26f2, 0x26f3], [0x26f5, 0x26f5], [0x26fa, 0x26fa], [0x26fd, 0x26fd], [0x2705, 0x2705], [0x270a, 0x270b],
+  [0x2728, 0x2728], [0x274c, 0x274c], [0x274e, 0x274e], [0x2753, 0x2755], [0x2757, 0x2757], [0x2795, 0x2797],
+  [0x27b0, 0x27b0], [0x27bf, 0x27bf], [0x2b1b, 0x2b1c], [0x2b50, 0x2b50], [0x2b55, 0x2b55],
+  [0x2e80, 0x303e], [0x3041, 0x33ff], [0x3400, 0x4dbf], [0x4e00, 0x9fff], [0xa000, 0xa4cf], [0xa960, 0xa97f],
+  [0xac00, 0xd7a3], [0xf900, 0xfaff], [0xfe10, 0xfe19], [0xfe30, 0xfe6f], [0xff00, 0xff60], [0xffe0, 0xffe6],
+  [0x16fe0, 0x16fe4], [0x17000, 0x18cff], [0x1b000, 0x1b2ff], [0x1f004, 0x1f004], [0x1f0cf, 0x1f0cf],
+  [0x1f18e, 0x1f18e], [0x1f191, 0x1f19a], [0x1f200, 0x1f202], [0x1f210, 0x1f23b], [0x1f240, 0x1f248],
+  [0x1f250, 0x1f251], [0x1f260, 0x1f265], [0x1f300, 0x1f64f], [0x1f680, 0x1f6ff], [0x1f7e0, 0x1f7ff],
+  [0x1f900, 0x1faff], [0x20000, 0x2fffd], [0x30000, 0x3fffd],
+];
+
+function inRanges(cp: number, ranges: readonly (readonly [number, number])[]): boolean {
+  for (const [lo, hi] of ranges) {
+    if (cp < lo) return false;
+    if (cp <= hi) return true;
+  }
+  return false;
+}
+
+/** Columns one code point takes on its own: 0, 1 or 2. Control characters take 0. */
+export function codePointWidth(cp: number): number {
+  if (cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) return 0;
+  if (cp < 0x0300) return 1;
+  if (inRanges(cp, ZERO_WIDTH)) return 0;
+  return inRanges(cp, WIDE) ? 2 : 1;
+}
+
+/** One piece of a line: a whole escape sequence (0 columns) or one code point with its width. */
+type Piece = { text: string; width: number; escape: boolean };
+
+/**
+ * Splits a line into escape sequences and code points (by code point, so a surrogate pair stays whole).
+ * A code point right after a ZWJ joins the emoji before it and takes 0 columns.
+ * VS16 (U+FE0F) after a 1-column character asks for emoji presentation, which takes 2 columns: the VS16 adds the
+ * second column. So a clip that keeps the base but drops the VS16 leaves a 1-column text character.
+ * A lone ESC that starts no CSI sequence is kept as a 0-column control character.
+ */
+function pieces(s: string): Piece[] {
+  const out: Piece[] = [];
+  let afterZwj = false;
+  let prevWidth = 0;
+  let i = 0;
+  while (i < s.length) {
+    if (s.charCodeAt(i) === 0x1b) {
+      CSI.lastIndex = i;
+      const m = CSI.exec(s);
+      if (m) {
+        out.push({ text: m[0], width: 0, escape: true });
+        i += m[0].length;
+        continue;
+      }
+    }
+    const cp = s.codePointAt(i) ?? 0;
+    const text = String.fromCodePoint(cp);
+    i += text.length;
+    const width = afterZwj ? 0 : cp === VS16 && prevWidth === 1 ? 1 : codePointWidth(cp);
+    out.push({ text, width, escape: false });
+    afterZwj = cp === ZWJ;
+    prevWidth = width;
+  }
+  return out;
+}
+
+/** Visible terminal columns of `s`: escape sequences take 0, wide characters 2, zero-width characters 0. */
+export function visibleWidth(s: string): number {
+  let w = 0;
+  for (const p of pieces(s)) w += p.width;
+  return w;
+}
+
+/**
+ * Clips `s` to at most `max` visible columns (`max` below 1 counts as 1).
+ * A line that fits comes back unchanged. Otherwise every escape sequence is kept, the visible characters past the
+ * limit are dropped (a wide character that would cross it is dropped whole), a `…` marks the cut in the last allowed
+ * column, and the line ends with a reset, so color cannot bleed into the next line.
+ */
+export function clipToWidth(s: string, max: number): string {
+  const limit = Math.max(1, Math.floor(max));
+  const all = pieces(s);
+  let total = 0;
+  for (const p of all) total += p.width;
+  if (total <= limit) return s;
+  const budget = limit - 1;
+  let used = 0;
+  let cut = false;
+  let out = "";
+  for (const p of all) {
+    if (p.escape) {
+      out += p.text;
+      continue;
+    }
+    if (cut) continue;
+    if (used + p.width > budget) {
+      cut = true;
+      out += ELLIPSIS;
+      continue;
+    }
+    out += p.text;
+    used += p.width;
+  }
+  return out + RESET;
+}

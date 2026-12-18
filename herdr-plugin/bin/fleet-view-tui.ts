@@ -7,7 +7,7 @@
  * or `FLEET_STATE_FILE`), aggregates Needs You questions, open PRs, live hc agents, Claude quota,
  * and machine health in one panel.
  *
- * Keys: q = quit, r = refresh now, j/k or Up/Down = scroll.
+ * Keys: q = quit, r = refresh now, j/k or Up/Down = scroll (normal and application-mode arrows).
  * Pass `--once` to render a single frame to stdout and exit.
  */
 
@@ -479,6 +479,27 @@ function draw(): void {
   process.stdout.write("\x1b[2J\x1b[H" + visible.join("\n"));
 }
 
+export type KeyAction = "quit" | "refresh" | "down" | "up" | null;
+
+/**
+ * What one stdin chunk does. Up/Down come as `ESC [ A`/`ESC [ B` (normal cursor mode) or as `ESC O A`/`ESC O B`
+ * (application cursor mode, which some panes switch on).
+ */
+export function keyAction(key: string): KeyAction {
+  switch (key) {
+    case "q":
+    case "\u0003": return "quit";
+    case "r": return "refresh";
+    case "j":
+    case "\x1b[B":
+    case "\x1bOB": return "down";
+    case "k":
+    case "\x1b[A":
+    case "\x1bOA": return "up";
+    default: return null;
+  }
+}
+
 function runCli(): void {
   if (ONCE) {
     draw();
@@ -491,15 +512,16 @@ function runCli(): void {
     process.stdin.resume();
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", (key: string) => {
-      if (key === "q" || key === "\u0003") cleanup();
-      else if (key === "r") {
+      const action = keyAction(key);
+      if (action === "quit") cleanup();
+      else if (action === "refresh") {
         prCache.at = 0;
         hcCache.at = 0;
         draw();
-      } else if (key === "j" || key === "\x1b[B") {
+      } else if (action === "down") {
         scrollOffset += 1;
         draw();
-      } else if (key === "k" || key === "\x1b[A") {
+      } else if (action === "up") {
         scrollOffset = Math.max(0, scrollOffset - 1);
         draw();
       }
