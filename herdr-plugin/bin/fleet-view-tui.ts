@@ -467,22 +467,31 @@ function renderLines(width: number): string[] {
   return lines;
 }
 
-function draw(): void {
-  const columns = process.stdout.columns || 78;
+/**
+ * The lines one frame shows in a pane `columns` wide and `rows` high (`rows` null: every line, as `--once` prints).
+ * A line wider than the pane wraps, and the extra rows push the top of the frame off the screen. So every line is
+ * cleaned and clipped to the pane (keeping the 1-column margin), even when the layout is wider (panes under 45
+ * columns). `offset` is the scroll position, clamped to the frame; the clamped value comes back too.
+ */
+export function frameLines(columns: number, rows: number | null, offset: number): { lines: string[]; offset: number } {
   const width = Math.max(44, columns - 1);
-  const height = process.stdout.rows || 40;
-  // A line wider than the pane wraps, and the extra rows push the top of the frame off the screen. So every line is
-  // clipped to the pane (keeping the 1-column margin), even when the layout is wider (panes under 45 columns).
   const clip = Math.max(1, columns - 1);
   const lines = renderLines(width).map((line) => clipToWidth(line, clip));
+  if (rows === null) return { lines, offset: 0 };
+  const maxScroll = Math.max(0, lines.length - rows);
+  const clamped = Math.max(0, Math.min(offset, maxScroll));
+  return { lines: lines.slice(clamped, clamped + rows), offset: clamped };
+}
+
+function draw(): void {
+  const columns = process.stdout.columns || 78;
   if (ONCE) {
-    process.stdout.write(lines.join("\n") + "\n");
+    process.stdout.write(frameLines(columns, null, 0).lines.join("\n") + "\n");
     return;
   }
-  const maxScroll = Math.max(0, lines.length - height);
-  scrollOffset = Math.max(0, Math.min(scrollOffset, maxScroll));
-  const visible = lines.slice(scrollOffset, scrollOffset + height);
-  process.stdout.write("\x1b[2J\x1b[H" + visible.join("\n"));
+  const frame = frameLines(columns, process.stdout.rows || 40, scrollOffset);
+  scrollOffset = frame.offset;
+  process.stdout.write("\x1b[2J\x1b[H" + frame.lines.join("\n"));
 }
 
 export type KeyAction = "quit" | "refresh" | "down" | "up" | null;

@@ -196,6 +196,7 @@ For headless HTML/DOM captures with `capture-playwright.ts`, ensure Playwright a
   ```bash
   herdr-app do terminal.open '{"place":"right","name":"fleet-view-tui","folder":"'"$HOME"'/.software-factory","argv":["'"$(command -v node)"'","'"$HOME"'/.software-factory/herdr-plugin/bin/fleet-view-tui.ts"]}'
   ```
+  Run it in a shell where `node` is on PATH and is not an alias or function; otherwise `$(command -v node)` is empty or wrong.
 - **`herdr` TUI plugin:**
   ```bash
   herdr plugin link ~/.software-factory/herdr-plugin

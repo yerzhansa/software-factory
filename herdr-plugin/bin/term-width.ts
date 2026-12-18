@@ -2,12 +2,24 @@
  * Terminal column width of a frame line, and clipping a line to a column limit.
  * Zero dependencies. Used by fleet-view-tui.ts so no frame line is wider than the pane:
  * a wider line wraps, and the extra rows push the top of the frame off the screen.
+ *
+ * A clipped line holds only printable text and SGR color codes. Text from outside the panel (hc messages, questions,
+ * notes, PR titles) can hold line breaks, tabs and other escape codes, which a terminal draws as extra rows or
+ * columns. So `\r\n`, `\n`, `\r` and `\t` become one space each, every other control character and every non-SGR
+ * escape sequence is removed, and the width is the width of that cleaned line.
  */
 
 const RESET = "\x1b[0m";
 const ELLIPSIS = "…";
 /** One whole CSI escape sequence (SGR colors, and any other CSI such as cursor or erase codes). */
 const CSI = /\x1b\[[0-?]*[ -/]*[@-~]/y;
+/** An SGR color code: a CSI with only digit, `;` or `:` parameters and the final byte `m`. The only escape kept. */
+const SGR = /^\x1b\[[0-9;:]*m$/;
+/**
+ * One OSC, DCS, SOS, PM or APC string sequence (for example an OSC 8 hyperlink). It ends at BEL, at ST (`ESC \`),
+ * before the next ESC (which starts a new sequence, such as the panel's own reset), or at the end of the line.
+ */
+const STRING_SEQ = /\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)?/y;
 const ZWJ = 0x200d;
 const VS16 = 0xfe0f;
 
@@ -21,6 +33,8 @@ const ZERO_WIDTH: readonly (readonly [number, number])[] = [
 /**
  * Code points that take 2 columns: East Asian Wide and Fullwidth (CJK, Hangul, fullwidth forms) and emoji with
  * default emoji presentation. The panel's own symbols (█ ░ ─ ♦ ● ○ ✓ ▶ ◎ ⏸ ◌ ✗ … ·) are NOT here, so they count 1.
+ * East Asian Ambiguous symbols the panel draws (… · ─ █ ░ ○ ●) count 1, which is wrong only on terminals set to draw
+ * ambiguous characters as 2 columns.
  * When unsure, a range is counted wide: counting too wide only clips a line early.
  */
 const WIDE: readonly (readonly [number, number])[] = [
@@ -54,61 +68,85 @@ export function codePointWidth(cp: number): number {
   return inRanges(cp, WIDE) ? 2 : 1;
 }
 
-/** One piece of a line: a whole escape sequence (0 columns) or one code point with its width. */
+/** One piece of a cleaned line: a whole SGR code (0 columns) or one code point with its width. */
 type Piece = { text: string; width: number; escape: boolean };
 
+/** True for a C0 control (U+0000–U+001F), DEL (U+007F) or a C1 control (U+0080–U+009F). */
+const isControl = (cp: number) => cp < 0x20 || (cp >= 0x7f && cp < 0xa0);
+
 /**
- * Splits a line into escape sequences and code points (by code point, so a surrogate pair stays whole).
+ * Cleans a line and splits it into SGR codes and code points (by code point, so a surrogate pair stays whole).
+ * `\r\n`, `\n`, `\r` and `\t` become one space. Non-SGR CSI codes, string sequences (OSC and the like), a lone ESC
+ * and every other control character are removed whole, so they take 0 columns and a cut can never split one.
  * A code point right after a ZWJ joins the emoji before it and takes 0 columns.
  * VS16 (U+FE0F) after a 1-column character asks for emoji presentation, which takes 2 columns: the VS16 adds the
  * second column. So a clip that keeps the base but drops the VS16 leaves a 1-column text character.
- * A lone ESC that starts no CSI sequence is kept as a 0-column control character.
+ * `changed` is true when the cleaned line differs from `s`.
  */
-function pieces(s: string): Piece[] {
-  const out: Piece[] = [];
+function pieces(s: string): { all: Piece[]; changed: boolean } {
+  const all: Piece[] = [];
+  let changed = false;
   let afterZwj = false;
   let prevWidth = 0;
   let i = 0;
   while (i < s.length) {
-    if (s.charCodeAt(i) === 0x1b) {
+    const c = s.charCodeAt(i);
+    if (c === 0x1b) {
       CSI.lastIndex = i;
-      const m = CSI.exec(s);
-      if (m) {
-        out.push({ text: m[0], width: 0, escape: true });
-        i += m[0].length;
-        continue;
-      }
+      STRING_SEQ.lastIndex = i;
+      const m = CSI.exec(s) ?? STRING_SEQ.exec(s);
+      const seq = m ? m[0] : "\x1b";
+      i += seq.length;
+      if (SGR.test(seq)) all.push({ text: seq, width: 0, escape: true });
+      else changed = true;
+      continue;
+    }
+    if (c === 0x0d || c === 0x0a || c === 0x09) {
+      i += c === 0x0d && s.charCodeAt(i + 1) === 0x0a ? 2 : 1;
+      all.push({ text: " ", width: 1, escape: false });
+      changed = true;
+      afterZwj = false;
+      prevWidth = 1;
+      continue;
     }
     const cp = s.codePointAt(i) ?? 0;
     const text = String.fromCodePoint(cp);
     i += text.length;
+    if (isControl(cp)) {
+      changed = true;
+      continue;
+    }
     const width = afterZwj ? 0 : cp === VS16 && prevWidth === 1 ? 1 : codePointWidth(cp);
-    out.push({ text, width, escape: false });
+    all.push({ text, width, escape: false });
     afterZwj = cp === ZWJ;
     prevWidth = width;
   }
-  return out;
+  return { all, changed };
 }
 
-/** Visible terminal columns of `s`: escape sequences take 0, wide characters 2, zero-width characters 0. */
+/**
+ * Visible terminal columns of `s` once cleaned (see `pieces`): SGR codes and removed sequences take 0, line breaks and
+ * tabs 1, wide characters 2, zero-width characters 0. It is the width of what `clipToWidth` writes.
+ */
 export function visibleWidth(s: string): number {
   let w = 0;
-  for (const p of pieces(s)) w += p.width;
+  for (const p of pieces(s).all) w += p.width;
   return w;
 }
 
 /**
- * Clips `s` to at most `max` visible columns (`max` below 1 counts as 1).
- * A line that fits comes back unchanged. Otherwise every escape sequence is kept, the visible characters past the
- * limit are dropped (a wide character that would cross it is dropped whole), a `…` marks the cut in the last allowed
- * column, and the line ends with a reset, so color cannot bleed into the next line.
+ * Cleans `s` (see `pieces`) and clips it to at most `max` visible columns (`max` below 1 counts as 1).
+ * A clean line that fits comes back byte-identical; a line that only needed cleaning comes back cleaned. Otherwise
+ * every SGR code is kept, the visible characters past the limit are dropped (a wide character that would cross it is
+ * dropped whole), a `…` marks the cut in the last allowed column, and the line ends with a reset, so color cannot
+ * bleed into the next line.
  */
 export function clipToWidth(s: string, max: number): string {
   const limit = Math.max(1, Math.floor(max));
-  const all = pieces(s);
+  const { all, changed } = pieces(s);
   let total = 0;
   for (const p of all) total += p.width;
-  if (total <= limit) return s;
+  if (total <= limit) return changed ? all.map((p) => p.text).join("") : s;
   const budget = limit - 1;
   let used = 0;
   let cut = false;
