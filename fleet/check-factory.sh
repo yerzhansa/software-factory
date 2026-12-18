@@ -32,8 +32,9 @@ echo "[1/8] TypeScript strict typecheck (tsc --noEmit)..."
 echo "tsc --noEmit: OK"
 
 echo ""
-echo "[2/8] Formal verification (6 TLA+ models + parser, hc contract and fail-closed checks)..."
+echo "[2/8] Formal verification (6 TLA+ models + parser, hc contract and fail-closed checks) + fleet view width check..."
 node "$FACTORY/verification/factory-control-plane/verify.ts"
+run_selftest node "$FACTORY/verification/factory-control-plane/check-tui-width.ts"
 
 echo ""
 echo "[3/8] Safety guard combinatorial verifier (1,237 cases: .ts hook, then through the .mjs shim)..."

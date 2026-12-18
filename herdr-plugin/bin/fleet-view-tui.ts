@@ -7,7 +7,7 @@
  * or `FLEET_STATE_FILE`), aggregates Needs You questions, open PRs, live hc agents, Claude quota,
  * and machine health in one panel.
  *
- * Keys: q = quit, r = refresh now, j/k or Up/Down = scroll.
+ * Keys: q = quit, r = refresh now, j/k or Up/Down = scroll (normal and application-mode arrows).
  * Pass `--once` to render a single frame to stdout and exit.
  */
 
@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { decodeHcFields, decodeHcLsFor, normalizeHcStatus, parseHcJson, type HcMachine, type HcTerminalView } from "../../fleet/hc-contract.ts";
 import { formatQuotaSummary, readClaudeQuota } from "../../fleet/quota.ts";
 import { registryWorkspaces } from "../../fleet/resolve-workspace.ts";
+import { clipToWidth } from "./term-width.ts";
 import {
   FLEETS_DIR,
   LEGACY_STATE_PATH,
@@ -460,23 +461,58 @@ function renderLines(width: number): string[] {
   const ageSec = Math.max(0, Math.round((Date.now() - latestMtime) / 1000));
   const ageStr = ageSec < 60 ? `${ageSec}s ago` : `${Math.round(ageSec / 60)}m ago`;
   lines.push("");
-  lines.push(`${DIM}${FLEETS_DIR} · updated ${ageStr}${R}`);
+  // The age goes first, so a clip in a narrow pane cuts the long path, not the age.
+  lines.push(`${DIM}updated ${ageStr} · ${FLEETS_DIR}${R}`);
   lines.push(`${DIM}q quit · r refresh · j/k scroll${R}`);
   return lines;
 }
 
+/**
+ * The lines one frame shows in a pane `columns` wide and `rows` high (`rows` null: every line, as `--once` prints).
+ * A line wider than the pane wraps, and the extra rows push the top of the frame off the screen. So every line is
+ * cleaned and clipped to the pane (keeping the 1-column margin), even when the layout is wider (panes under 45
+ * columns). `offset` is the scroll position, clamped to the frame; the clamped value comes back too.
+ */
+export function frameLines(columns: number, rows: number | null, offset: number): { lines: string[]; offset: number } {
+  const width = Math.max(44, columns - 1);
+  const clip = Math.max(1, columns - 1);
+  const lines = renderLines(width).map((line) => clipToWidth(line, clip));
+  if (rows === null) return { lines, offset: 0 };
+  const maxScroll = Math.max(0, lines.length - rows);
+  const clamped = Math.max(0, Math.min(offset, maxScroll));
+  return { lines: lines.slice(clamped, clamped + rows), offset: clamped };
+}
+
 function draw(): void {
-  const width = Math.max(44, (process.stdout.columns || 78) - 1);
-  const height = process.stdout.rows || 40;
-  const lines = renderLines(width);
+  const columns = process.stdout.columns || 78;
   if (ONCE) {
-    process.stdout.write(lines.join("\n") + "\n");
+    process.stdout.write(frameLines(columns, null, 0).lines.join("\n") + "\n");
     return;
   }
-  const maxScroll = Math.max(0, lines.length - height);
-  scrollOffset = Math.max(0, Math.min(scrollOffset, maxScroll));
-  const visible = lines.slice(scrollOffset, scrollOffset + height);
-  process.stdout.write("\x1b[2J\x1b[H" + visible.join("\n"));
+  const frame = frameLines(columns, process.stdout.rows || 40, scrollOffset);
+  scrollOffset = frame.offset;
+  process.stdout.write("\x1b[2J\x1b[H" + frame.lines.join("\n"));
+}
+
+export type KeyAction = "quit" | "refresh" | "down" | "up" | null;
+
+/**
+ * What one stdin chunk does. Up/Down come as `ESC [ A`/`ESC [ B` (normal cursor mode) or as `ESC O A`/`ESC O B`
+ * (application cursor mode, which some panes switch on).
+ */
+export function keyAction(key: string): KeyAction {
+  switch (key) {
+    case "q":
+    case "\u0003": return "quit";
+    case "r": return "refresh";
+    case "j":
+    case "\x1b[B":
+    case "\x1bOB": return "down";
+    case "k":
+    case "\x1b[A":
+    case "\x1bOA": return "up";
+    default: return null;
+  }
 }
 
 function runCli(): void {
@@ -491,15 +527,16 @@ function runCli(): void {
     process.stdin.resume();
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", (key: string) => {
-      if (key === "q" || key === "\u0003") cleanup();
-      else if (key === "r") {
+      const action = keyAction(key);
+      if (action === "quit") cleanup();
+      else if (action === "refresh") {
         prCache.at = 0;
         hcCache.at = 0;
         draw();
-      } else if (key === "j" || key === "\x1b[B") {
+      } else if (action === "down") {
         scrollOffset += 1;
         draw();
-      } else if (key === "k" || key === "\x1b[A") {
+      } else if (action === "up") {
         scrollOffset = Math.max(0, scrollOffset - 1);
         draw();
       }
