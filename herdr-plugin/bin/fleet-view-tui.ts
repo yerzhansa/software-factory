@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { decodeHcFields, decodeHcLsFor, normalizeHcStatus, parseHcJson, type HcMachine, type HcTerminalView } from "../../fleet/hc-contract.ts";
 import { formatQuotaSummary, readClaudeQuota } from "../../fleet/quota.ts";
 import { registryWorkspaces } from "../../fleet/resolve-workspace.ts";
+import { clipToWidth } from "./term-width.ts";
 import {
   FLEETS_DIR,
   LEGACY_STATE_PATH,
@@ -460,15 +461,20 @@ function renderLines(width: number): string[] {
   const ageSec = Math.max(0, Math.round((Date.now() - latestMtime) / 1000));
   const ageStr = ageSec < 60 ? `${ageSec}s ago` : `${Math.round(ageSec / 60)}m ago`;
   lines.push("");
-  lines.push(`${DIM}${FLEETS_DIR} · updated ${ageStr}${R}`);
+  // The age goes first, so a clip in a narrow pane cuts the long path, not the age.
+  lines.push(`${DIM}updated ${ageStr} · ${FLEETS_DIR}${R}`);
   lines.push(`${DIM}q quit · r refresh · j/k scroll${R}`);
   return lines;
 }
 
 function draw(): void {
-  const width = Math.max(44, (process.stdout.columns || 78) - 1);
+  const columns = process.stdout.columns || 78;
+  const width = Math.max(44, columns - 1);
   const height = process.stdout.rows || 40;
-  const lines = renderLines(width);
+  // A line wider than the pane wraps, and the extra rows push the top of the frame off the screen. So every line is
+  // clipped to the pane (keeping the 1-column margin), even when the layout is wider (panes under 45 columns).
+  const clip = Math.max(1, columns - 1);
+  const lines = renderLines(width).map((line) => clipToWidth(line, clip));
   if (ONCE) {
     process.stdout.write(lines.join("\n") + "\n");
     return;

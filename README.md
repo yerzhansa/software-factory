@@ -109,7 +109,7 @@ Add the deterministic `PreToolUse` and `UserPromptSubmit` hooks (plus `Read(~/.s
 4. **Dock the Live Multi-Fleet View in Herdr:**
    - **Herdr.app (macOS GUI):**
      ```bash
-     herdr-app do terminal.open '{"place":"right","name":"fleet-view-tui","folder":"'"$HOME"'/.software-factory","argv":["node","'"$HOME"'/.software-factory/herdr-plugin/bin/fleet-view-tui.ts"]}'
+     herdr-app do terminal.open '{"place":"right","name":"fleet-view-tui","folder":"'"$HOME"'/.software-factory","argv":["'"$(command -v node)"'","'"$HOME"'/.software-factory/herdr-plugin/bin/fleet-view-tui.ts"]}'
      ```
    - **`herdr` TUI plugin:**
      ```bash

@@ -239,6 +239,14 @@ function checkFrame(label: string, columns: number | null): void {
     if (!row.replace(SGR, "").endsWith("…") || w < clip - 1 || w > clip) return `row is not clipped at the edge (${w} cols, clip ${clip}): ${show(row)}`;
     return null;
   });
+  if (columns === 83) {
+    // The odd-parity CJK note puts a wide character across the edge: it is dropped whole, so the row is 1 short.
+    check(`frame ${label}: a wide char that would cross the edge is dropped, not hung over it`, () => {
+      const row = lines.find((l) => l.includes("lane-cjk-odd"));
+      const text = row?.replace(SGR, "") ?? "";
+      return row && visibleWidth(row) === clip - 1 && /[日本語]…$/.test(text) ? null : `row ${show(text)} is ${visibleWidth(row ?? "")} cols, want ${clip - 1} ending in CJK + …`;
+    });
+  }
   check(`frame ${label}: lines that fit are byte-identical`, () => {
     for (const want of [`\x1b[2mq quit · r refresh · j/k scroll${R}`, `    \x1b[1ml2${R} Short \x1b[2m○ queued${R}`]) {
       if (!lines.includes(want)) return `missing exact line ${show(want)}`;
