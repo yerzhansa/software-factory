@@ -17,6 +17,8 @@ import { fileURLToPath } from "node:url";
 const FACTORY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const STATE_TS = path.join(FACTORY, "fleet", "state.ts");
 const STATE_MJS = path.join(FACTORY, "fleet", "state.mjs");
+const questionsMod = await import("../../fleet/questions.ts").catch(() => null);
+const tuiMod = (await import("../../herdr-plugin/bin/fleet-view-tui.ts")) as Record<string, unknown>;
 
 let passed = 0;
 const failures: string[] = [];
@@ -226,6 +228,14 @@ exit 1
     const openIds2 = ((state2.questions as Array<Record<string, unknown>>) ?? []).map((q) => q.id);
     if (openIds2.includes("combo-101")) return `combo-101 did not auto-answer once both conditions were met`;
     if (Number(state2.answeredCount) !== 2) return `answeredCount=${String(state2.answeredCount)}, want 2`;
+
+    // Verify auto-answer reasons were logged strictly inside FLEET_HOME/question-resolutions.jsonl
+    const logPath = path.join(sb.fleetHome, "question-resolutions.jsonl");
+    if (!fs.existsSync(logPath)) return `resolution log missing at ${logPath}`;
+    const logEntries = fs.readFileSync(logPath, "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+    if (logEntries.length !== 2 || !logEntries.some((e) => e.id === "merge-101" && String(e.reason).includes("merged"))) {
+      return `unexpected resolution log entries: ${JSON.stringify(logEntries)}`;
+    }
     return null;
   } finally {
     sb.cleanup();
@@ -288,6 +298,68 @@ check("fail-safe: gh error, invalid JSON, and disallowed command-ok keep items o
     const openIds = ((state.questions as Array<Record<string, unknown>>) ?? []).map((q) => q.id);
     if (openIds.length !== 3) return `expected all 3 unknown items to stay open, got ${JSON.stringify(openIds)}`;
     if (Number(state.answeredCount) !== 0) return `answeredCount changed on unknown: ${String(state.answeredCount)}`;
+    return null;
+  } finally {
+    sb.cleanup();
+  }
+});
+
+// 3b. F-01 regression: mixed [met, unknown/unrecognized] doneWhen MUST stay open and not be marked stale
+check("fail-safe F-01: mixed met + unrecognized/malformed doneWhen keeps item open and non-stale", () => {
+  const sb = makeSandbox();
+  try {
+    const now = Date.now();
+    const oldTs = now - 5 * 24 * 60 * 60 * 1000;
+    sb.writeFleet("alpha", {
+      fleetId: "alpha",
+      kind: "code",
+      lanes: [],
+      gates: {},
+      crons: [],
+      answeredCount: 0,
+      questions: [
+        {
+          id: "mixed-unknown",
+          topic: "mixed-unknown",
+          kind: "operator-step",
+          owner: "operator",
+          text: "Met condition paired with unknown condition type must NOT auto-answer",
+          createdAt: oldTs,
+          updatedAt: oldTs,
+          doneWhen: [
+            { type: "after", at: "2020-01-01T00:00:00Z" },
+            { type: "workflow-passed", name: "ci" },
+          ],
+          answered: false,
+        },
+        {
+          id: "mixed-malformed",
+          topic: "mixed-malformed",
+          kind: "operator-step",
+          owner: "operator",
+          text: "Met condition paired with string PR number must NOT auto-answer",
+          createdAt: oldTs,
+          updatedAt: oldTs,
+          doneWhen: [
+            { type: "after", at: "2020-01-01T00:00:00Z" },
+            { type: "pr-merged", repo: "acme/demo", number: "101" },
+          ],
+          answered: false,
+        },
+      ],
+    });
+    const rec = sb.runState(["reconcile-questions", "--fleet", "alpha"]);
+    if (rec.status !== 0) return `reconcile-questions failed: ${rec.stderr}`;
+    const state = sb.readFleet("alpha");
+    const qs = (state.questions as Array<Record<string, unknown>>) ?? [];
+    if (qs.length !== 2 || Number(state.answeredCount) !== 0) {
+      return `prematurely auto-answered mixed-unknown/malformed question: ${JSON.stringify({ qs, answeredCount: state.answeredCount })}`;
+    }
+    if (questionsMod && typeof questionsMod.isQuestionStale === "function") {
+      if (questionsMod.isQuestionStale(qs[0]!, now)) {
+        return "question with unrecognized doneWhen entry was wrongly classified stale";
+      }
+    }
     return null;
   } finally {
     sb.cleanup();
@@ -394,9 +466,6 @@ check("notBefore: hides item before timestamp and reveals after timestamp", () =
 });
 
 // 6. Staleness & TUI collector checks (notBefore hiding, stale? mark, coordinator split, old-format migration)
-const questionsMod = await import("../../fleet/questions.ts").catch(() => null);
-const tuiMod = await import("../../herdr-plugin/bin/fleet-view-tui.ts") as Record<string, unknown>;
-
 check("notBefore + staleness + owner split + old-format compatibility in collector", () => {
   if (!questionsMod || typeof questionsMod.isQuestionStale !== "function" || typeof questionsMod.normalizeQuestion !== "function") {
     return "fleet/questions.ts missing isQuestionStale or normalizeQuestion";
@@ -522,10 +591,68 @@ check("archive: refuses with open operator items; --move-questions and --drop-qu
     });
     const okCoord = sb.runState(["archive", "--fleet", "coord-only"]);
     if (okCoord.status !== 0) return `archive refused fleet with only coordinator items: ${okCoord.stderr}`;
+
+    // F-02 & F-07 regressions: colliding id/topic must NEVER overwrite destination open question,
+    // and nonexistent --move-questions target must be refused.
+    sb.writeFleet("col-src", {
+      fleetId: "col-src",
+      kind: "code",
+      lanes: [],
+      gates: {},
+      crons: [],
+      answeredCount: 0,
+      questions: [
+        { id: "cutover", topic: "cutover", kind: "decision", owner: "operator", text: "Source cutover call", doneWhen: [{ type: "workflow-passed" }], answered: false },
+      ],
+    });
+    sb.writeFleet("col-dest", {
+      fleetId: "col-dest",
+      kind: "code",
+      lanes: [],
+      gates: {},
+      crons: [],
+      answeredCount: 0,
+      questions: [
+        { id: "cutover", topic: "cutover", kind: "decision", owner: "operator", text: "Dest cutover call MUST SURVIVE", answered: false },
+      ],
+    });
+    const badDest = sb.runState(["archive", "--fleet", "col-src", "--move-questions", "does-not-exist"]);
+    if (badDest.status === 0) return `archive --move-questions silently created ghost fleet: ${badDest.stdout}`;
+
+    const movedCol = sb.runState(["archive", "--fleet", "col-src", "--move-questions", "col-dest"]);
+    if (movedCol.status !== 0) return `archive --move-questions on collision failed: ${movedCol.stderr}`;
+    const colDestQs = (sb.readFleet("col-dest").questions as Array<Record<string, unknown>>) ?? [];
+    if (colDestQs.length !== 2) return `collision overwrote destination question: ${JSON.stringify(colDestQs)}`;
+    if (!colDestQs.some((q) => q.text === "Dest cutover call MUST SURVIVE")) return "destination question lost on collision";
+    const movedCopy = colDestQs.find((q) => q.text === "Source cutover call");
+    if (!movedCopy || movedCopy.id === "cutover" || movedCopy.topic === "cutover" || !Array.isArray(movedCopy.doneWhen) || movedCopy.doneWhen.length !== 1) {
+      return `moved colliding question was not disambiguated or lost raw doneWhen: ${JSON.stringify(movedCopy)}`;
+    }
     return null;
   } finally {
     sb.cleanup();
   }
+});
+
+// 9. Hardening checks (F-03 timestamp parsing, F-04 wall-clock deadline vs logical now, F-06 option injection)
+check("hardening F-03/F-04/F-06: strict timestamps, logical now vs wall deadline, leading-hyphen guard", () => {
+  if (!questionsMod) return "fleet/questions.ts failed to import";
+  const { parseTimestampMs, createEvalContext, evaluateCondition, parseAllowlistedCommand, isValidDoneWhenCondition } = questionsMod;
+  if (parseTimestampMs("PR 123") !== null) return `parseTimestampMs("PR 123") should be null`;
+  if (parseTimestampMs("1797740700") !== 1797740700 * 1000) return `10-digit epoch seconds not scaled to ms`;
+  if (parseTimestampMs("1797740700000") !== 1797740700000) return `13-digit epoch ms failed`;
+
+  // F-04: historical logical `now` must still have live wall-clock budget for command-ok
+  const histCtx = createEvalContext(5_000, Date.parse("2020-01-01T00:00:00Z"));
+  const cmdRes = evaluateCondition({ type: "command-ok", cmd: "node --version" }, histCtx);
+  if (cmdRes.status !== "met") return `historical logical now broke wall-clock budget: ${JSON.stringify(cmdRes)}`;
+
+  // F-06: leading hyphen rejected across allowlist and GitHub identifiers
+  if (parseAllowlistedCommand("which --version") !== null) return "which --version was not rejected";
+  if (parseAllowlistedCommand("git rev-parse --verify --all") !== null) return "git ref with leading - was not rejected";
+  if (isValidDoneWhenCondition({ type: "release-published", repo: "acme/demo", tag: "--help" })) return "tag with leading - was not rejected";
+  if (isValidDoneWhenCondition({ type: "pr-merged", repo: "-acme/demo", number: 1 })) return "repo with leading - was not rejected";
+  return null;
 });
 
 // 8. Rate-limiting on reconcile-questions (--min-interval-sec)

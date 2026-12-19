@@ -275,7 +275,11 @@ function writeStateUnlocked(state: FleetState, statePath: StatePath): void {
  * `statePath` omitted (undefined or null) means resolveStatePath(). An empty string is
  * rejected with a TypeError before any lock or write (NonEmpty guard).
  */
-export function updateStateFile(mutator: (state: FleetState) => void, statePath?: StatePath | null): FleetState {
+export function updateStateFile(
+  mutator: (state: FleetState) => void,
+  statePath?: StatePath | null,
+  lockOpts?: { timeoutMs?: number; staleMs?: number },
+): FleetState {
   const targetPath = statePath === undefined || statePath === null ? resolveStatePath() : nonEmpty(statePath, "updateStateFile statePath");
   const lockDir = `${targetPath}.lock`;
   return withFileLock(lockDir, () => {
@@ -283,7 +287,7 @@ export function updateStateFile(mutator: (state: FleetState) => void, statePath?
     mutator(state);
     writeStateUnlocked(state, targetPath);
     return state;
-  });
+  }, lockOpts);
 }
 
 export function listAllFleets({ fleetsDir = FLEETS_DIR, includeLegacy = true }: { fleetsDir?: string; includeLegacy?: boolean } = {}): FleetFile[] {
@@ -539,27 +543,35 @@ export function reconcileQuestions(
     if (toResolve.length === 0) continue;
 
     const committed: ResolvedQuestionLogEntry[] = [];
-    updateStateFile((state) => {
+    const remainingMs = Math.max(250, ctx.deadline - Date.now());
+    const lockTimeoutMs = Math.min(1_500, remainingMs);
+    try {
+      updateStateFile((state) => {
+        for (const item of toResolve) {
+          const idx = state.questions.findIndex((q) => {
+            if (q.answered || q.id !== item.id) return false;
+            const cur = normalizeQuestion(q);
+            return cur.updatedAt === item.updatedAt && JSON.stringify(cur.doneWhen) === item.doneWhenJson;
+          });
+          if (idx < 0) continue; // Topic was updated or answered while conditions ran
+          state.questions.splice(idx, 1);
+          state.answeredCount = Number(state.answeredCount || 0) + 1;
+          committed.push({
+            at: new Date(now).toISOString(),
+            fleetId: state.fleetId,
+            id: item.id,
+            ...(item.topic ? { topic: item.topic } : {}),
+            reason: item.reason,
+          });
+        }
+      }, statePath, { timeoutMs: lockTimeoutMs });
+      resolved.push(...committed);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       for (const item of toResolve) {
-        const idx = state.questions.findIndex((q) => {
-          if (q.answered || q.id !== item.id) return false;
-          const cur = normalizeQuestion(q);
-          return cur.updatedAt === item.updatedAt && JSON.stringify(cur.doneWhen) === item.doneWhenJson;
-        });
-        if (idx < 0) continue; // Topic was updated or answered while conditions ran
-        state.questions.splice(idx, 1);
-        state.answeredCount = Number(state.answeredCount || 0) + 1;
-        committed.push({
-          at: new Date(now).toISOString(),
-          fleetId: state.fleetId,
-          id: item.id,
-          ...(item.topic ? { topic: item.topic } : {}),
-          reason: item.reason,
-        });
+        keptOpen.push({ fleetId: snapState.fleetId, id: item.id, reason: `commit skipped: ${msg}` });
       }
-    }, statePath);
-
-    resolved.push(...committed);
+    }
   }
 
   appendResolutionLog(resolved, fleetHome);
@@ -615,6 +627,13 @@ export function archiveFleet(
     return { ok: false, code: 2, error: `Cannot move questions to the same fleet being archived (${srcId})` };
   }
   const destFleetPath = destFleetId ? fleetFilePath(destFleetId) : null;
+  if (destFleetPath && !fs.existsSync(destFleetPath)) {
+    return {
+      ok: false,
+      code: 2,
+      error: `Destination fleet not found for --move-questions: ${destFleetId} (${destFleetPath})`,
+    };
+  }
 
   const lockPaths = destFleetPath ? [src, destFleetPath].sort() : [src];
   const runUnderLocks = <T>(idx: number, fn: () => T): T => {
@@ -625,6 +644,13 @@ export function archiveFleet(
   return runUnderLocks(0, () => {
     if (!fs.existsSync(src)) {
       return { ok: false, code: 2, error: `Fleet file not found: ${src}` };
+    }
+    if (destFleetPath && !fs.existsSync(destFleetPath)) {
+      return {
+        ok: false,
+        code: 2,
+        error: `Destination fleet not found for --move-questions: ${destFleetId} (${destFleetPath})`,
+      };
     }
     const srcState = readStateUnlocked(src);
     const openAll = (srcState.questions || []).filter((q) => !q.answered);
@@ -648,16 +674,35 @@ export function archiveFleet(
     if (destFleetPath && openAll.length > 0) {
       const destState = readStateUnlocked(destFleetPath);
       if (!destState.fleetId) destState.fleetId = destFleetId;
+      const usedIds = new Set(destState.questions.filter((x) => !x.answered).map((x) => x.id));
+      const usedTopics = new Set(
+        destState.questions
+          .filter((x) => !x.answered && typeof x.topic === "string" && x.topic.trim())
+          .map((x) => x.topic!.trim()),
+      );
+      const disambiguate = (base: string, used: Set<string>): string => {
+        if (!used.has(base)) return base;
+        let candidate = `${srcId}:${base}`;
+        let suffix = 2;
+        while (used.has(candidate)) {
+          candidate = `${srcId}:${base}-${suffix++}`;
+        }
+        return candidate;
+      };
       for (const q of openAll) {
         const norm = normalizeQuestion(q);
+        const safeId = disambiguate(q.id, usedIds);
+        const safeTopic = norm.topic ? disambiguate(norm.topic, usedTopics) : undefined;
+        usedIds.add(safeId);
+        if (safeTopic) usedTopics.add(safeTopic);
         const up = upsertQuestion(
           destState.questions,
           {
-            id: q.id,
+            id: safeId,
             text: q.text,
             kind: norm.kind,
             owner: norm.owner,
-            ...(norm.topic ? { topic: norm.topic } : {}),
+            ...(safeTopic ? { topic: safeTopic } : {}),
             ...(norm.notBefore !== undefined ? { notBefore: norm.notBefore } : {}),
             ...(norm.doneWhen.length > 0 ? { doneWhen: norm.doneWhen } : {}),
             ...(norm.createdAt !== undefined ? { createdAt: norm.createdAt } : {}),

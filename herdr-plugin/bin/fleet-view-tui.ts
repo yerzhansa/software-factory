@@ -172,12 +172,16 @@ function maybeReconcileQuestions(fleets: FleetFile[], now = Date.now()): FleetFi
     .map((f) => nonEmpty(f.path, "fleet path"));
   if (targets.length === 0) return fleets;
   lastQuestionReconcileAt = now;
-  const res = reconcileQuestions(targets, {
-    minIntervalMs: QUESTION_RECONCILE_INTERVAL_MS,
-    budgetMs: QUESTION_RECONCILE_TUI_BUDGET_MS,
-    now,
-  });
-  return res.resolved.length > 0 ? loadFleets() : fleets;
+  try {
+    const res = reconcileQuestions(targets, {
+      minIntervalMs: QUESTION_RECONCILE_INTERVAL_MS,
+      budgetMs: QUESTION_RECONCILE_TUI_BUDGET_MS,
+      now,
+    });
+    return res.resolved.length > 0 ? loadFleets() : fleets;
+  } catch {
+    return fleets;
+  }
 }
 
 function getMachineStats(): MachineStats {

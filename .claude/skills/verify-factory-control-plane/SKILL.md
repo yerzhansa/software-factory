@@ -51,7 +51,7 @@ Also inspect working-tree edits (`git status --short`) and check whether any cov
 
 ## Step 2: Run the Verification
 
-One command runs all six TLA+ models (pinned to `tla2tools@1.7.4` on `java@temurin-25`, `-workers 1 -fp 0 -lncheck final`) and the real JS parser, contract and call-site checks (about 75 seconds in a local run on a Mac: the 45 TLC runs take about 25 seconds, then the checks that start the real scripts take about 50 seconds; with another heavy job running, those checks took 54 to 152 seconds, and on a CI runner about 15 seconds):
+One command runs all six TLA+ models (pinned to `tla2tools@1.7.4` on `java@temurin-25`, `-workers 1 -fp 0 -lncheck final`) and the real JS parser, contract and call-site checks (about 75 seconds in a local run on a Mac: the 46 TLC runs take about 25 seconds, then the checks that start the real scripts take about 50 seconds; with another heavy job running, those checks took 54 to 152 seconds, and on a CI runner about 15 seconds):
 
 ```bash
 node ~/.software-factory/verification/factory-control-plane/verify.ts

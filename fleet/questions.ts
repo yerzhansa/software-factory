@@ -40,7 +40,7 @@ export type Question = {
   createdAt?: number;
   updatedAt?: number;
   notBefore?: number | string;
-  doneWhen?: DoneWhenCondition[];
+  doneWhen?: unknown[];
   resolvedReason?: string;
   [extra: string]: unknown;
 };
@@ -55,7 +55,7 @@ export type NormalizedQuestion = {
   createdAt?: number;
   updatedAt?: number;
   notBefore?: number;
-  doneWhen: DoneWhenCondition[];
+  doneWhen: unknown[];
 };
 
 export type ConditionStatus = "met" | "unmet" | "unknown";
@@ -65,11 +65,12 @@ export const STALE_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
 export const DEFAULT_RECONCILE_BUDGET_MS = 8_000;
 const PER_CONDITION_TIMEOUT_MS = 2_500;
 
-const REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
-const TAG_RE = /^[A-Za-z0-9._/+@-]{1,128}$/;
-const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/@~^-]{1,128}$/;
-const SAFE_BIN_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const REPO_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*\/[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+const TAG_RE = /^[A-Za-z0-9_][A-Za-z0-9._/+@-]{0,127}$/;
+const SAFE_GIT_REF_RE = /^[A-Za-z0-9_][A-Za-z0-9._/@~^-]{0,127}$/;
+const SAFE_BIN_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
 const SHELL_META_RE = /[;&|$`<>()\n\r\0]/;
+const STRICT_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
 
 export function isQuestionKind(value: unknown): value is QuestionKind {
   return typeof value === "string" && (QUESTION_KINDS as readonly string[]).includes(value);
@@ -80,8 +81,8 @@ export function isQuestionOwner(value: unknown): value is QuestionOwner {
 }
 
 /**
- * Parses epoch ms, ISO-8601 strings, or human timestamps like `"2026-12-20 09:25 +05"`.
- * Returns `null` when unparseable.
+ * Parses epoch ms, 10-digit epoch seconds, strict ISO-8601 strings, or human timestamps like
+ * `"2026-12-20 09:25 +05"`. Rejects permissive non-date strings (`"PR 123"`). Returns `null` when unparseable.
  */
 export function parseTimestampMs(raw: unknown): number | null {
   if (typeof raw === "number") {
@@ -90,8 +91,12 @@ export function parseTimestampMs(raw: unknown): number | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  if (/^\d{10,16}$/.test(trimmed)) {
+  if (/^\d{13}$/.test(trimmed)) {
     const n = Number(trimmed);
+    return Number.isFinite(n) && n > 0 ? Math.trunc(n) : null;
+  }
+  if (/^\d{10}$/.test(trimmed)) {
+    const n = Number(trimmed) * 1000;
     return Number.isFinite(n) && n > 0 ? Math.trunc(n) : null;
   }
   // Normalize `"YYYY-MM-DD HH:MM +05"` / `"+05:00"` / `"+0500"` / `"UTC"` / `"Z"`
@@ -100,17 +105,18 @@ export function parseTimestampMs(raw: unknown): number | null {
     const [, date, time, tzH, tzM] = humanTz;
     const normalizedTime = time!.length === 5 ? `${time}:00` : time!;
     const ms = Date.parse(`${date}T${normalizedTime}${tzH}:${tzM || "00"}`);
-    return Number.isFinite(ms) ? ms : null;
+    return Number.isFinite(ms) && ms > 0 ? ms : null;
   }
   const humanUtc = trimmed.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)\s*(?:Z|UTC)$/i);
   if (humanUtc) {
     const [, date, time] = humanUtc;
     const normalizedTime = time!.length === 5 ? `${time}:00` : time!;
     const ms = Date.parse(`${date}T${normalizedTime}Z`);
-    return Number.isFinite(ms) ? ms : null;
+    return Number.isFinite(ms) && ms > 0 ? ms : null;
   }
+  if (!STRICT_ISO_DATE_RE.test(trimmed)) return null;
   const ms = Date.parse(trimmed);
-  return Number.isFinite(ms) ? ms : null;
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
 }
 
 export function isValidDoneWhenCondition(raw: unknown): raw is DoneWhenCondition {
@@ -195,7 +201,9 @@ export function normalizeQuestion(raw: Partial<Question>): NormalizedQuestion {
     : undefined;
   const parsedNotBefore = raw.notBefore !== undefined ? parseTimestampMs(raw.notBefore) : null;
   const notBefore = parsedNotBefore !== null ? parsedNotBefore : undefined;
-  const doneWhen = Array.isArray(raw.doneWhen) ? raw.doneWhen.filter(isValidDoneWhenCondition) : [];
+  // Preserve every raw doneWhen element (never silently drop unrecognized/malformed conditions),
+  // so evaluateDoneWhen fails safe with "unknown" instead of prematurely auto-answering.
+  const doneWhen: unknown[] = Array.isArray(raw.doneWhen) ? [...raw.doneWhen] : [];
 
   return {
     id: String(raw.id || topic || "q"),
@@ -218,7 +226,7 @@ export type UpsertQuestionInput = {
   owner?: QuestionOwner;
   topic?: string;
   notBefore?: number;
-  doneWhen?: DoneWhenCondition[];
+  doneWhen?: unknown[];
   createdAt?: number;
   updatedAt?: number;
 };
@@ -354,7 +362,7 @@ export function parseAllowlistedCommand(rawCmd: string): AllowlistedCommand | nu
     if (parts[idx] === "-C") {
       const dir = parts[idx + 1];
       if (!dir || dir.startsWith("-")) return null;
-      prefix.push("-C", dir);
+      prefix.push("-C", expandHome(dir));
       idx += 2;
     }
     if (
@@ -394,7 +402,8 @@ export type EvalContext = {
 export function createEvalContext(budgetMs = DEFAULT_RECONCILE_BUDGET_MS, now = Date.now()): EvalContext {
   return {
     now,
-    deadline: now + Math.max(0, budgetMs),
+    // Wall-clock deadline for subprocess timeouts; `ctx.now` stays logical for `after` comparisons.
+    deadline: Date.now() + Math.max(0, Math.trunc(budgetMs)),
     prCache: new Map(),
     releaseCache: new Map(),
   };
@@ -471,10 +480,10 @@ function fetchReleaseState(repo: string, tag: string, ctx: EvalContext) {
   }
 }
 
-/** Evaluates a single `doneWhen` condition. Always fails safe (`"unknown"`) on any error. */
-export function evaluateCondition(cond: DoneWhenCondition, ctx: EvalContext): ConditionResult {
+/** Evaluates a single `doneWhen` condition. Always fails safe (`"unknown"`) on any unrecognized or invalid entry. */
+export function evaluateCondition(cond: unknown, ctx: EvalContext): ConditionResult {
   if (!isValidDoneWhenCondition(cond)) {
-    return { status: "unknown", detail: "invalid doneWhen condition" };
+    return { status: "unknown", detail: `invalid or unrecognized doneWhen condition: ${JSON.stringify(cond)}` };
   }
   switch (cond.type) {
     case "pr-merged": {
@@ -567,9 +576,10 @@ export function evaluateCondition(cond: DoneWhenCondition, ctx: EvalContext): Co
 /**
  * Evaluates all `doneWhen` conditions for a question.
  * Returns `allMet: true` ONLY when `doneWhen.length > 0` AND every condition evaluates `"met"`.
+ * Any unrecognized, malformed, unmet, or errored condition fails safe (`allMet: false`).
  */
 export function evaluateDoneWhen(
-  doneWhen: DoneWhenCondition[],
+  doneWhen: readonly unknown[],
   ctx: EvalContext,
 ): { allMet: boolean; results: ConditionResult[]; reason: string } {
   if (!Array.isArray(doneWhen) || doneWhen.length === 0) {
