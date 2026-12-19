@@ -41,7 +41,7 @@ const MODELS: Model[] = [
     name: "MultiFleetStore",
     tla: path.join(DIR, "MultiFleetStore.tla"),
     cfg: path.join(DIR, "MultiFleetStore.cfg"),
-    covers: "fleet/state.ts (per-fleet ~/.fleet/fleets/*.json + locked reconcile)",
+    covers: "fleet/state.ts & fleet/questions.ts (per-fleet ~/.fleet/fleets/*.json, locked lane reconcile, fail-safe doneWhen auto-answer)",
   },
   {
     name: "SlotLock",

@@ -469,11 +469,109 @@ function checkDocs(): string[] {
   return shells;
 }
 
+/**
+ * Two-section frame check (NEEDS YOU + COORDINATOR): verifies operator vs coordinator split,
+ * fleet grouping, one line per topic, age/kind/stale? display, notBefore hiding, and pane width.
+ */
+async function checkTwoSectionFrame(columns: number): Promise<void> {
+  const clip = Math.max(1, columns - 1);
+  const label = `two-section frame pane ${columns}`;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tui-two-sections-"));
+  try {
+    const bin = path.join(root, "bin");
+    const home = path.join(root, "home");
+    const work = path.join(root, "work");
+    const fleetsDir = path.join(home, ".fleet", "fleets");
+    for (const d of [bin, fleetsDir, work]) fs.mkdirSync(d, { recursive: true });
+
+    const now = Date.now();
+    const DAY = 24 * 60 * 60 * 1000;
+    const HOUR = 60 * 60 * 1000;
+    const fleets: Record<string, unknown> = {
+      "fleet-alpha.json": {
+        fleetId: "fleet-alpha",
+        kind: "code",
+        lanes: [],
+        questions: [
+          { id: "dup-1", topic: "cutover", kind: "decision", owner: "operator", text: "Older cutover note that should be deduped", createdAt: now - 5 * HOUR, updatedAt: now - 5 * HOUR, answered: false },
+          { id: "dup-2", topic: "cutover", kind: "decision", owner: "operator", text: "Latest cutover decision for operator approval", createdAt: now - 5 * HOUR, updatedAt: now - 2 * HOUR, answered: false },
+          { id: "stale-op", topic: "stale-op", kind: "operator-step", owner: "operator", text: "Confirm old release checklist item", createdAt: now - 5 * DAY, updatedAt: now - 5 * DAY, answered: false },
+          { id: "future-op", topic: "future-op", kind: "operator-step", owner: "operator", text: "HIDDEN_FUTURE_NOT_BEFORE_TEXT", createdAt: now - HOUR, updatedAt: now - HOUR, notBefore: now + 2 * DAY, answered: false },
+          { id: "coord-1", topic: "pull-main", kind: "coordinator-todo", owner: "coordinator", text: "Pull main after operator cutover go", createdAt: now - 3 * HOUR, updatedAt: now - 3 * HOUR, answered: false },
+        ],
+        answeredCount: 2,
+      },
+      "fleet-beta.json": {
+        fleetId: "fleet-beta",
+        kind: "local",
+        lanes: [],
+        questions: [
+          { id: "legacy-q", text: "Legacy un-structured free text question", answered: false },
+          { id: "coord-stale", topic: "prune-wt", kind: "coordinator-todo", owner: "coordinator", text: "Prune stale worktrees 日本語 🚀", createdAt: now - 4 * DAY, updatedAt: now - 4 * DAY, answered: false },
+        ],
+        answeredCount: 0,
+      },
+    };
+    for (const [name, data] of Object.entries(fleets)) fs.writeFileSync(path.join(fleetsDir, name), JSON.stringify(data));
+    for (const [name, text] of [["hc", FAKE_HC], ["gh", FAKE_GH]] as const) {
+      fs.writeFileSync(path.join(bin, name), text);
+      fs.chmodSync(path.join(bin, name), 0o755);
+    }
+    fs.writeFileSync(path.join(root, "ls.json"), JSON.stringify({ terminals: [], machines: [] }));
+    fs.writeFileSync(path.join(root, "prs.json"), "[]");
+    const wrapper = path.join(root, "wrapper.mjs");
+    fs.writeFileSync(wrapper, WRAPPER);
+    const r = spawnSync(process.execPath, [wrapper, "once", TUI, String(columns), String(LIVE_ROWS)], {
+      cwd: work,
+      env: {
+        PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+        HOME: home,
+        FLEET_HOME: path.join(home, ".fleet"),
+        FAKE_LOG: path.join(root, "calls.log"),
+        FAKE_HC_LS: path.join(root, "ls.json"),
+        FAKE_GH_PRS: path.join(root, "prs.json"),
+      },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    const lines = frameRows("once", r.stdout ?? "");
+    const plain = lines.map((l) => l.replace(SGR, ""));
+    const fullText = plain.join("\n");
+
+    check(`${label}: renders NEEDS YOU and COORDINATOR sections cleanly`, () => {
+      if (r.status !== 0) return `exit ${r.status}: ${(r.stderr ?? "").slice(0, 500)}`;
+      const needsIdx = plain.findIndex((l) => l.startsWith("NEEDS YOU "));
+      const coordIdx = plain.findIndex((l) => l.startsWith("COORDINATOR "));
+      const fleetsIdx = plain.findIndex((l) => l.startsWith("FLEETS "));
+      if (needsIdx < 0) return "missing NEEDS YOU section";
+      if (coordIdx < 0) return "missing COORDINATOR section";
+      if (!(needsIdx < coordIdx && coordIdx < fleetsIdx)) return `wrong section order: NEEDS YOU@${needsIdx}, COORDINATOR@${coordIdx}, FLEETS@${fleetsIdx}`;
+      const needsBlock = plain.slice(needsIdx, coordIdx).join("\n");
+      const coordBlock = plain.slice(coordIdx, fleetsIdx).join("\n");
+      if (fullText.includes("HIDDEN_FUTURE_NOT_BEFORE_TEXT")) return "notBefore item leaked into frame";
+      if (needsBlock.includes("Pull main") || needsBlock.includes("Prune stale")) return "coordinator todo leaked into NEEDS YOU";
+      if (!coordBlock.includes("fleet-alpha") || !coordBlock.includes("fleet-beta")) return `COORDINATOR missing fleet grouping:\n${coordBlock}`;
+      if (!needsBlock.includes("fleet-alpha") || !needsBlock.includes("fleet-beta")) return `NEEDS YOU missing fleet grouping:\n${needsBlock}`;
+      if (needsBlock.includes("Older cutover note")) return `duplicate topic rendered twice in NEEDS YOU:\n${needsBlock}`;
+      if (!needsBlock.includes("stale?")) return `stale operator item missing stale? mark:\n${needsBlock}`;
+      if (columns === 83 && !coordBlock.includes("stale?")) return `stale coordinator item missing stale? mark:\n${coordBlock}`;
+      if (columns === 83 && (!needsBlock.includes("decision") || !needsBlock.includes("info"))) return `NEEDS YOU missing kind tags:\n${needsBlock}`;
+      if (columns === 83 && !coordBlock.includes("coordinator-todo")) return `COORDINATOR missing kind tag:\n${coordBlock}`;
+      return null;
+    });
+    checkLines(label, lines, clip);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 checkHelpers();
 await checkKeys();
 const cleanRows44 = await checkFrame("pane 44", "once", 44);
 const cleanRows83 = await checkFrame("pane 83", "once", 83);
 await checkFrame("piped --once (78 default)", "piped", 78);
+await checkTwoSectionFrame(44);
+await checkTwoSectionFrame(83);
 for (const [columns, cleanRows] of [[44, cleanRows44], [83, cleanRows83]] as const) {
   await checkDirtyFrame("once", columns, cleanRows);
   await checkDirtyFrame("live", columns, cleanRows);

@@ -435,20 +435,27 @@ function checkTuiBlockedBadEntry(): string | null {
   // listed only the question: the question covered the terminal, and the terminal covered the lane).
   const laneX = { id: "lane-x", title: "Demo lane X", status: "blocked", terminal: "term-b9", updatedAt: 1 };
   const q1 = { id: "q1", text: "term-b9 asks: which file?", answered: false };
+  const needsBlock = (t: string) => {
+    const start = t.indexOf("NEEDS YOU ");
+    const end = t.indexOf("COORDINATOR ");
+    return start >= 0 && end > start ? t.slice(start, end) : t;
+  };
   for (const [label, fleet, open, tags] of [
-    ["a blocked lane in that terminal", { lanes: [laneX] }, "1", ["[demo:lane-x]"]],
-    ["an open question that names it and a blocked lane in it", { lanes: [laneX], questions: [q1] }, "2", ["[demo:q1]", "[demo:lane-x]"]],
+    ["a blocked lane in that terminal", { lanes: [laneX] }, "1", ["lane-x:"]],
+    ["an open question that names it and a blocked lane in it", { lanes: [laneX], questions: [q1] }, "2", ["q1:", "lane-x:"]],
   ] as [string, Record<string, unknown>, string, string[]][]) {
     const { run, text } = tuiFrame(lsOf(blockedBad("blocked")), fleet);
     const got = tuiCounts(text);
-    if (run.status !== 0 || got.open !== open || tags.some((t) => !text.includes(t)) || text.includes("[hc:term-b9]") || unreadable(text) !== "1" || hcGets(run).length > 0) {
+    const block = needsBlock(text);
+    if (run.status !== 0 || got.open !== open || tags.some((t) => !block.includes(t)) || block.includes("[hc:term-b9]") || unreadable(text) !== "1" || hcGets(run).length > 0) {
       return `TUI with a bad blocked entry and ${label}: exit ${run.status}, NEEDS YOU ${got.open} open, hc ${JSON.stringify(run.hcCalls)}\n${text.slice(0, 1200)}`;
     }
   }
   // Control: the same agent with a readable entry is listed after `hc get` and covers its lane, as before.
   const { run, text } = tuiFrame(lsOf({ ...blockedBad("blocked"), template: "developer" }), { lanes: [laneX] });
   const got = tuiCounts(text);
-  if (got.open !== "1" || !text.includes("[hc:term-b9]") || text.includes("[demo:lane-x]") || JSON.stringify(hcGets(run)) !== '["get term-b9 --json"]' || unreadable(text) !== null) {
+  const block = needsBlock(text);
+  if (got.open !== "1" || !block.includes("[hc:term-b9]") || block.includes("lane-x:") || JSON.stringify(hcGets(run)) !== '["get term-b9 --json"]' || unreadable(text) !== null) {
     return `TUI with a readable blocked agent and a blocked lane in its terminal: exit ${run.status}, NEEDS YOU ${got.open} open, hc ${JSON.stringify(run.hcCalls)}\n${text.slice(0, 1200)}`;
   }
   return null;

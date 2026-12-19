@@ -23,12 +23,19 @@ import { clipToWidth } from "./term-width.ts";
 import {
   FLEETS_DIR,
   LEGACY_STATE_PATH,
+  formatQuestionAge,
+  isQuestionStale,
+  isQuestionVisible,
   listAllFleets,
+  nonEmpty,
+  normalizeQuestion,
   readStateUnlocked,
+  reconcileQuestions,
   type FleetFile,
   type FleetState,
   type Lane,
   type Question,
+  type QuestionKind,
 } from "../../fleet/state.ts";
 
 /** One row of `gh pr list --json number,title,headRefName,isDraft`, plus where it came from. */
@@ -51,7 +58,27 @@ type MachineStats = { totalGB: number; usedGB: number; ramPct: number; cpuPct: n
 
 export type NeedsYouQuestion = Partial<Question> & { fleetId?: string };
 export type NeedsYouLane = Partial<Lane> & { fleetId?: string };
-export type NeedsYouItem = { tag: string; text: string; kind: "question" | "hc-blocked" | "lane-blocked" };
+export type NeedsYouItem = {
+  tag: string;
+  text: string;
+  kind: "question" | "hc-blocked" | "lane-blocked";
+  fleetId: string;
+  topic: string;
+  questionKind: QuestionKind | "blocked";
+  age: string;
+  stale: boolean;
+  address?: string;
+};
+export type CoordinatorItem = {
+  tag: string;
+  text: string;
+  fleetId: string;
+  id: string;
+  topic: string;
+  questionKind: QuestionKind;
+  age: string;
+  stale: boolean;
+};
 
 const ONCE = process.argv.includes("--once");
 const FACTORY_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -72,6 +99,9 @@ const WHITE = "\x1b[37m";
 let scrollOffset = 0;
 let prCache: PrCache = { at: 0, items: [], key: "" };
 let hcCache: HcSnapshot = { at: 0, terminals: [], machines: [], blockedDetails: {}, ok: false, unreadable: 0 };
+let lastQuestionReconcileAt = 0;
+const QUESTION_RECONCILE_INTERVAL_MS = 60_000;
+const QUESTION_RECONCILE_TUI_BUDGET_MS = 4_000;
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 let lastCpuSample: (CpuTicks & { at: number }) | null = null;
 let lastCpuPct = 0;
@@ -126,6 +156,28 @@ function loadFleets(): FleetFile[] {
   const all = listAllFleets({ fleetsDir: FLEETS_DIR, includeLegacy: true });
   if (all.length > 0) return all;
   return [{ path: LEGACY_STATE_PATH, mtimeMs: Date.now(), state: readStateUnlocked(LEGACY_STATE_PATH) }];
+}
+
+/**
+ * Rate-limited auto-reconciliation for questions with `doneWhen` conditions (at most once a minute).
+ * Only invokes `reconcileQuestions` when at least one fleet actually has an open `doneWhen` item,
+ * so frames with plain questions incur zero subprocess or stamp I/O.
+ */
+function maybeReconcileQuestions(fleets: FleetFile[], now = Date.now()): FleetFile[] {
+  if (now - lastQuestionReconcileAt < QUESTION_RECONCILE_INTERVAL_MS) return fleets;
+  const targets = fleets
+    .filter((f) =>
+      (f.state.questions || []).some((q) => !q.answered && normalizeQuestion(q).doneWhen.length > 0),
+    )
+    .map((f) => nonEmpty(f.path, "fleet path"));
+  if (targets.length === 0) return fleets;
+  lastQuestionReconcileAt = now;
+  const res = reconcileQuestions(targets, {
+    minIntervalMs: QUESTION_RECONCILE_INTERVAL_MS,
+    budgetMs: QUESTION_RECONCILE_TUI_BUDGET_MS,
+    now,
+  });
+  return res.resolved.length > 0 ? loadFleets() : fleets;
 }
 
 function getMachineStats(): MachineStats {
@@ -226,28 +278,70 @@ function getHcSnapshot(): HcSnapshot {
 }
 
 /**
- * Aggregates everything needing human input across open fleet questions, live blocked `hc`
- * terminals (matching Herdr's sidebar "Needs you"), and blocked fleet lanes without duplicates.
+ * Deduplicates open questions by `(fleetId, topic || id)` keeping the most recently updated entry,
+ * so each topic renders as at most one line per fleet.
+ */
+function dedupByTopic(openQs: NeedsYouQuestion[], owner: "operator" | "coordinator", now: number): { fleetId: string; raw: NeedsYouQuestion }[] {
+  const byKey = new Map<string, { fleetId: string; raw: NeedsYouQuestion; ts: number }>();
+  const order: string[] = [];
+  for (const raw of openQs) {
+    const norm = normalizeQuestion(raw);
+    if (norm.owner !== owner) continue;
+    if (!isQuestionVisible(raw, now)) continue;
+    const fleetId = String(raw.fleetId || "default");
+    const topicKey = `${fleetId}::${norm.topic || norm.id}`;
+    const ts = norm.updatedAt ?? norm.createdAt ?? 0;
+    const prev = byKey.get(topicKey);
+    if (!prev) {
+      order.push(topicKey);
+      byKey.set(topicKey, { fleetId, raw, ts });
+    } else if (ts >= prev.ts) {
+      byKey.set(topicKey, { fleetId, raw, ts });
+    }
+  }
+  return order.map((k) => {
+    const hit = byKey.get(k)!;
+    return { fleetId: hit.fleetId, raw: hit.raw };
+  });
+}
+
+/**
+ * Aggregates everything needing operator input across open `owner=operator` questions past
+ * `notBefore`, live blocked `hc` terminals (matching Herdr's sidebar "Needs you"), and blocked
+ * fleet lanes without duplicates.
  */
 export function collectNeedsYouItems({
   openQs = [],
   allLanes = [],
   hcAgents = [],
   blockedDetails = {},
+  now = Date.now(),
 }: {
   openQs?: NeedsYouQuestion[];
   allLanes?: NeedsYouLane[];
   hcAgents?: TuiTerminal[];
   blockedDetails?: Record<string, string>;
+  now?: number;
 } = {}): NeedsYouItem[] {
   const items: NeedsYouItem[] = [];
   const coveredTerminals = new Set<string>();
   const coveredLaneKeys = new Set<string>();
+  const visibleOpQs = dedupByTopic(openQs, "operator", now);
 
-  for (const q of openQs) {
-    const text = String(q.text || "");
-    items.push({ tag: `${q.fleetId}:${q.id || "q"}`, text, kind: "question" });
-    if (q.fleetId && q.id) coveredLaneKeys.add(`${q.fleetId}:${q.id}`);
+  for (const { fleetId, raw } of visibleOpQs) {
+    const norm = normalizeQuestion(raw);
+    const topic = norm.topic || norm.id;
+    items.push({
+      tag: `${fleetId}:${norm.id}`,
+      text: norm.text,
+      kind: "question",
+      fleetId,
+      topic,
+      questionKind: norm.kind,
+      age: formatQuestionAge(raw, now),
+      stale: isQuestionStale(raw, now),
+    });
+    if (fleetId && norm.id) coveredLaneKeys.add(`${fleetId}:${norm.id}`);
   }
 
   for (const a of hcAgents) {
@@ -255,28 +349,113 @@ export function collectNeedsYouItems({
     const norm = normalizeHcStatus(a.status);
     if (norm.state !== "blocked") continue;
     const addr = String(a.address || "");
-    if (addr && openQs.some((q) => String(q.text || "").includes(addr))) {
+    if (addr && visibleOpQs.some(({ raw }) => String(raw.text || "").includes(addr))) {
       coveredTerminals.add(addr);
       continue;
     }
     const label = a.name || a.template || a.agent || "agent";
     const detail = norm.msg || blockedDetails[addr] || "";
     const text = detail ? `${label} (${detail})` : `${label} needs input`;
-    items.push({ tag: `hc:${addr || label}`, text, kind: "hc-blocked" });
+    items.push({
+      tag: `hc:${addr || label}`,
+      text,
+      kind: "hc-blocked",
+      fleetId: "hc",
+      topic: addr || label,
+      questionKind: "blocked",
+      age: "",
+      stale: false,
+      ...(addr ? { address: addr } : {}),
+    });
     if (addr) coveredTerminals.add(addr);
   }
 
   for (const l of allLanes) {
     if (!l || l.status !== "blocked") continue;
-    const laneKey = `${l.fleetId}:${l.id}`;
+    const fleetId = String(l.fleetId || "default");
+    const laneId = String(l.id || "lane");
+    const laneKey = `${fleetId}:${laneId}`;
     if (coveredLaneKeys.has(laneKey)) continue;
     if (l.terminal && coveredTerminals.has(String(l.terminal))) continue;
     const text = [l.title, l.note].filter(Boolean).join(" — ") || "blocked";
-    items.push({ tag: laneKey, text, kind: "lane-blocked" });
+    items.push({
+      tag: laneKey,
+      text,
+      kind: "lane-blocked",
+      fleetId,
+      topic: laneId,
+      questionKind: "blocked",
+      age: formatQuestionAge({ updatedAt: l.updatedAt }, now),
+      stale: false,
+    });
     coveredLaneKeys.add(laneKey);
   }
 
   return items;
+}
+
+/** Collects `owner=coordinator` items past `notBefore`, deduplicated to one line per topic per fleet. */
+export function collectCoordinatorItems({
+  openQs = [],
+  now = Date.now(),
+}: {
+  openQs?: NeedsYouQuestion[];
+  now?: number;
+} = {}): CoordinatorItem[] {
+  return dedupByTopic(openQs, "coordinator", now).map(({ fleetId, raw }) => {
+    const norm = normalizeQuestion(raw);
+    const topic = norm.topic || norm.id;
+    return {
+      tag: `${fleetId}:${norm.id}`,
+      text: norm.text,
+      fleetId,
+      id: norm.id,
+      topic,
+      questionKind: norm.kind,
+      age: formatQuestionAge(raw, now),
+      stale: isQuestionStale(raw, now),
+    };
+  });
+}
+
+function formatMetaBadge(kind: string, age: string, stale: boolean): string {
+  const parts = [kind];
+  if (age) parts.push(age);
+  if (stale) parts.push("stale?");
+  const color = stale ? YELLOW : DIM;
+  return `${color}[${parts.join(" ")}]${R}`;
+}
+
+function renderGroupedItems<T extends { fleetId: string; topic: string; text: string; questionKind: string; age: string; stale: boolean; kind?: string; address?: string }>(
+  items: T[],
+  bullet: string,
+  maxItems: number,
+): string[] {
+  const sliced = items.slice(0, maxItems);
+  const groups = new Map<string, T[]>();
+  const order: string[] = [];
+  for (const item of sliced) {
+    const list = groups.get(item.fleetId);
+    if (list) list.push(item);
+    else {
+      order.push(item.fleetId);
+      groups.set(item.fleetId, [item]);
+    }
+  }
+  const out: string[] = [];
+  for (const fleetId of order) {
+    out.push(`  ${BOLD}${fleetId}${R}`);
+    for (const item of groups.get(fleetId)!) {
+      const badge = formatMetaBadge(item.questionKind, item.age, item.stale);
+      if (item.kind === "hc-blocked") {
+        const addrSuffix = item.address ? ` ${DIM}[hc:${item.address}]${R}` : "";
+        out.push(`   ${bullet} ${badge} ${item.text}${addrSuffix}`);
+      } else {
+        out.push(`   ${bullet} ${badge} ${BOLD}${item.topic}:${R} ${item.text}`);
+      }
+    }
+  }
+  return out;
 }
 
 function getOpenPRs(fleets: FleetFile[]): PrCache {
@@ -350,8 +529,9 @@ function statusBadge(st: string | null | undefined): string {
 }
 
 function renderLines(width: number): string[] {
-  const fleets = loadFleets();
-  const latestMtime = Math.max(...fleets.map((f) => f.mtimeMs), Date.now());
+  const now = Date.now();
+  const fleets = maybeReconcileQuestions(loadFleets(), now);
+  const latestMtime = Math.max(...fleets.map((f) => f.mtimeMs), now);
   const allLanes = fleets.flatMap((f) => (f.state.lanes || []).map((l) => ({ ...l, fleetId: f.state.fleetId })));
   const openQs = fleets.flatMap((f) =>
     (f.state.questions || []).filter((q) => !q.answered).map((q) => ({ ...q, fleetId: f.state.fleetId })),
@@ -384,7 +564,9 @@ function renderLines(width: number): string[] {
     allLanes,
     hcAgents,
     blockedDetails: hcSnap.blockedDetails || {},
+    now,
   });
+  const coordinatorItems = collectCoordinatorItems({ openQs, now });
 
   const lines: string[] = [];
   lines.push(`${BOLD}${WHITE}♦ MULTI-FLEET${R} ${CYAN}${fleets.length} fleet(s)${R}   ${active > 0 ? `${GREEN}● ${active} active${R}` : `${DIM}○ idle${R}`} · ${YELLOW}${queued} queued${R} · ${CYAN}${done} done${R}`);
@@ -395,10 +577,15 @@ function renderLines(width: number): string[] {
   if (needsYou.length === 0) {
     lines.push(`  ${GREEN}✓ Nothing needs you${R}`);
   } else {
-    for (const item of needsYou.slice(0, 8)) {
-      const avail = Math.max(12, width - item.tag.length - 7);
-      lines.push(`  ${RED}!${R} ${BOLD}[${item.tag}]${R} ${trunc(item.text, avail)}`);
-    }
+    lines.push(...renderGroupedItems(needsYou, `${RED}!${R}`, 10));
+  }
+  lines.push("");
+
+  lines.push(rule("COORDINATOR", width, `${coordinatorItems.length} open`));
+  if (coordinatorItems.length === 0) {
+    lines.push(`  ${DIM}✓ No coordinator to-dos${R}`);
+  } else {
+    lines.push(...renderGroupedItems(coordinatorItems, `${CYAN}•${R}`, 8));
   }
   lines.push("");
 

@@ -8,7 +8,7 @@ description: "Formally verify the Factory v3 hc control plane (fleet/state.ts, f
 
 # Verify Factory Control Plane
 
-Formally checks the Factory v3 `hc` (`herdr-core`) control plane across six small modular TLA+ models (TLC `1.7.4` on Java `temurin-25`; each of the 45 property runs takes under 1 second, over 19 to 1,116 distinct states) plus bounded generated-input checks that run the real code: parser functions, the `hc` JSON contract, and every `hc` call site end to end with a fake `hc`.
+Formally checks the Factory v3 `hc` (`herdr-core`) control plane across six small modular TLA+ models (TLC `1.7.4` on Java `temurin-25`; each of the 46 property runs takes ~1 second, over 19 to 2,242 distinct states) plus bounded generated-input checks that run the real code: parser functions, the `hc` JSON contract, and every `hc` call site end to end with a fake `hc`.
 
 ## Sync Commit & Coverage Record
 
@@ -18,7 +18,7 @@ Formally checks the Factory v3 `hc` (`herdr-core`) control plane across six smal
 | Verification unit | Files and functions covered | What it guards |
 |---|---|---|
 | `verification/factory-control-plane/StateStore.tla` (+ `.cfg`, `.view.ts`) | `fleet/state.ts` (`withFileLock`, `updateStateFile`, `set-lane`, `answer`); `fleet/spec-review.ts` (`setLane`, `setQuestion`, `ready`) | Locked concurrent updates never lose human gates, erase lane statuses, resurrect answered questions, or roll back `answeredCount`. |
-| `verification/factory-control-plane/MultiFleetStore.tla` (+ `.cfg`, `.view.ts`) | `fleet/state.ts` (per-fleet `~/.fleet/fleets/*.json`, `reconcileFleet` locked `hc ls` snapshot + timestamp fence) | Independent per-fleet locks prevent cross-fleet clobbering; locked `reconcile` never marks a live lane stale and eventually cleans up exited lanes. |
+| `verification/factory-control-plane/MultiFleetStore.tla` (+ `.cfg`, `.view.ts`) | `fleet/state.ts` (per-fleet `~/.fleet/fleets/*.json`, `reconcileFleet` locked `hc ls` snapshot + timestamp fence, `reconcileQuestions` locked version/condition fence); `fleet/questions.ts` (`evaluateDoneWhen`, `upsertQuestion`) | Independent per-fleet locks prevent cross-fleet clobbering; locked `reconcile` never marks a live lane stale and eventually cleans up exited lanes; `reconcile-questions` never auto-answers a question unless every `doneWhen` condition evaluated true and the topic version still matches. |
 | `verification/factory-control-plane/SlotLock.tla` (+ `.cfg`, `.view.ts`) | `fleet/slot-lock.ts` (`tryAcquireSlot`, `releaseSlot`, `getSlotStatus` over `slots.lock` + `slots.json`) | At most `MAX_SLOTS=2` concurrent heavy runs; atomic stale-PID reclamation prevents slot stealing on crash; live waiters always finish without deadlock. |
 | `verification/factory-control-plane/VerificationGateAndMessaging.tla` (+ `.cfg`, `.view.ts`) | `fleet/state.ts` (`set-gate`, `checkReadyToMerge`), `.claude/skills/fleet/SKILL.md`, `.claude/skills/coordinator/SKILL.md` | No premature ready-to-merge on single or umbrella PRs; repair pushes invalidate old-SHA passes; peer chat bounded to `MAX_PEER_TURNS=3` then escalates; fresh reviewers stay strictly isolated from builders. |
 | `verification/factory-control-plane/MilestoneHandoff.tla` (+ `.cfg`, `.view.ts`) | `fleet/next-milestone.ts` (`buildAgentName`, `matchWorkspaceByPath`, `findExistingLiveMilestoneTerminal`, `cleanupTerminal`, `checkGovernorResult`, `main`); `fleet/governor.ts` (`getLiveHcAgentCount` and its critical check); `fleet/governor.json` (`limits.maxConcurrentLanes`); `fleet/workspaces.json` (`gitAllowed`) | Serialized milestone launches check the resource governor (RAM, disk, and `maxConcurrentLanes`), block `spec-pr` on `gitAllowed: false` personal workspaces via either `--workspace` or `--cwd`, clean up `--outlive-parent --keep` terminals on prompt-delivery failure, and allow at most one live orchestrator per milestone. |
@@ -32,6 +32,7 @@ Run this from `~/.software-factory`:
 ```bash
 git diff --stat HEAD~1 -- \
   fleet/state.ts \
+  fleet/questions.ts \
   fleet/spec-review.ts \
   fleet/next-milestone.ts \
   fleet/slot-lock.ts \
@@ -68,7 +69,7 @@ node ~/.software-factory/verification/factory-control-plane/verify.ts --model Sp
 node ~/.software-factory/verification/factory-control-plane/verify.ts --parsers-only
 ```
 
-- Exit code `0`: all 74 checks (45 TLA+ safety/liveness/deadlock properties + 29 real JS parser, contract and call-site checks) passed.
+- Exit code `0`: all 75 checks (46 TLA+ safety/liveness/deadlock properties + 29 real JS parser, contract and call-site checks) passed.
 - Exit code `1`: one or more invariants, temporal properties, or parser checks failed.
 - Exit code `2`: tool setup or TLA+ syntax error (verify `mise` has `java@temurin-25` and `tla2tools@1.7.4`, or set `JAVA` and `TLA2TOOLS`).
 
@@ -83,9 +84,9 @@ Always inspect every TLA+ result using the pstack **`/statechart`** skill agains
 - `MilestoneHandoff.tla` / `MilestoneHandoff.cfg` / `MilestoneHandoff.view.ts`
 - `SpecReviewLifecycle.tla` / `SpecReviewLifecycle.cfg` / `SpecReviewLifecycle.view.ts`
 
-`/statechart` translates every violated invariant, temporal property, or deadlock into its shortest counterexample path in plain words, and draws the full Mermaid statechart when all rules hold (the six models have 19 to 1,116 distinct states).
+`/statechart` translates every violated invariant, temporal property, or deadlock into its shortest counterexample path in plain words, and draws the full Mermaid statechart when all rules hold (the six models have 19 to 2,242 distinct states).
 
-## Properties Proved (All 6 Models: 45 Properties; 29 Parser and Call-Site Checks)
+## Properties Proved (All 6 Models: 46 Properties; 29 Parser and Call-Site Checks)
 
 ### StateStore (`31` distinct states)
 - **`TypeOK` & `NoDeadlock`** — Locked temp-file `renameSync` keeps `fleet/state.json` schema-valid and allows all writers to finish.
@@ -94,11 +95,12 @@ Always inspect every TLA+ result using the pstack **`/statechart`** skill agains
 - **`AnsweredQuestionNeverResurrects`** — Once `state.ts answer` clears a question, no concurrent writer brings it back.
 - **`AnsweredCountMonotonic`** — `answeredCount` never decreases after `state.ts answer` increments it.
 
-### MultiFleetStore (`76` distinct states)
+### MultiFleetStore (`2,242` distinct states; liveness `242`)
 - **`TypeOK` & `NoDeadlock`** — Per-fleet state files stay schema-valid and every writer finishes.
 - **`ReconcileNeverKillsLiveLane`** — `reconcile` never marks a lane with a live `hc` terminal stale.
 - **`IndependentFleetLocks`** — A second fleet never interferes with the first fleet's lock or state.
 - **`StaleOnlyAfterRunning`** — `reconcile` marks a lane stale only if that lane existed.
+- **`NoPrematureAutoAnswer`** — `reconcile-questions` never auto-answers a question unless every `doneWhen` condition evaluated true (`"met"`) and the question's topic version still matches inside the fleet lock (cannot resolve on partial/unknown conditions or after a concurrent topic replace).
 - **`DeadLaneEventuallyReconciled`** *(liveness)* — A lane recorded as running whose terminal is gone is eventually marked stale.
 
 ### SlotLock (`356` distinct states)
