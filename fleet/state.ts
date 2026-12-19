@@ -15,14 +15,15 @@
  *   node fleet/state.ts [--fleet <id>] set-gate   --gate <name> --status pass|fail|skipped --sha <headSha> [--report <path>] [--note "<text>"]
  *   node fleet/state.ts [--fleet <id>] carry-gate --gate <name> --to <headSha> --reason "<why untouched>" [--from <prevSha>]
  *   node fleet/state.ts [--fleet <id>] check-ready --sha <headSha> [--ui] [--models] [--no-e2e] [--no-formal]
- *   node fleet/state.ts [--fleet <id>] ask        --id <id> --text "<question>"
- *   node fleet/state.ts [--fleet <id>] answer     --id <id>
+ *   node fleet/state.ts [--fleet <id>] ask        --id <id> --text "<question>" [--kind decision|operator-step|coordinator-todo|info] [--owner operator|coordinator] [--topic <key>] [--not-before <ts>] [--done-when <json>]...
+ *   node fleet/state.ts [--fleet <id>] answer     --id <id> | --topic <key>
+ *   node fleet/state.ts [--fleet <id>] reconcile-questions [--all] [--min-interval-sec <n>] [--force]
  *   node fleet/state.ts [--fleet <id>] set-cron   --name "<name>" --schedule "<cron>" --status active|paused
  *   node fleet/state.ts [--fleet <id>] clear-crons
  *   node fleet/state.ts [--fleet <id>] reconcile  (syncs running lanes against live `hc ls --json` INSIDE the fleet lock)
  *   node fleet/state.ts [--fleet <id>] show
  *   node fleet/state.ts list
- *   node fleet/state.ts archive --fleet <id>
+ *   node fleet/state.ts archive --fleet <id> [--move-questions <target-fleet> | --drop-questions]
  */
 
 import { execFileSync } from "node:child_process";
@@ -32,7 +33,48 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { decodeHcLsFor, parseHcOutput, type HcTerminalView } from "./hc-contract.ts";
+import {
+  DEFAULT_RECONCILE_BUDGET_MS,
+  appendResolutionLog,
+  checkAndTouchReconcileStamp,
+  createEvalContext,
+  evaluateDoneWhen,
+  getFleetHomeDir,
+  isQuestionKind,
+  isQuestionOwner,
+  normalizeQuestion,
+  parseDoneWhenArgs,
+  parseTimestampMs,
+  upsertQuestion,
+  type DoneWhenCondition,
+  type Question,
+  type QuestionKind,
+  type QuestionOwner,
+  type ResolvedQuestionLogEntry,
+} from "./questions.ts";
 import { FLEET_HOME, resolveWorkspace, slugifyId } from "./resolve-workspace.ts";
+export {
+  QUESTION_KINDS,
+  QUESTION_OWNERS,
+  STALE_AFTER_MS,
+  evaluateCondition,
+  evaluateDoneWhen,
+  formatQuestionAge,
+  isQuestionKind,
+  isQuestionOwner,
+  isQuestionStale,
+  isQuestionVisible,
+  normalizeQuestion,
+  parseAllowlistedCommand,
+  parseDoneWhenArgs,
+  parseTimestampMs,
+  upsertQuestion,
+  type DoneWhenCondition,
+  type NormalizedQuestion,
+  type Question,
+  type QuestionKind,
+  type QuestionOwner,
+} from "./questions.ts";
 
 /** A string that is known not to be empty (made only by `nonEmpty` / `isNonEmpty`). */
 export type NonEmpty<T extends string = string> = T & { readonly __nonEmpty: true };
@@ -75,7 +117,6 @@ export type Gate = {
   updatedAt?: number;
 };
 
-export type Question = { id: string; text: string; answered?: boolean; [extra: string]: unknown };
 export type Cron = { name: string; schedule: string; status?: string };
 
 export type FleetState = {
@@ -234,7 +275,11 @@ function writeStateUnlocked(state: FleetState, statePath: StatePath): void {
  * `statePath` omitted (undefined or null) means resolveStatePath(). An empty string is
  * rejected with a TypeError before any lock or write (NonEmpty guard).
  */
-export function updateStateFile(mutator: (state: FleetState) => void, statePath?: StatePath | null): FleetState {
+export function updateStateFile(
+  mutator: (state: FleetState) => void,
+  statePath?: StatePath | null,
+  lockOpts?: { timeoutMs?: number; staleMs?: number },
+): FleetState {
   const targetPath = statePath === undefined || statePath === null ? resolveStatePath() : nonEmpty(statePath, "updateStateFile statePath");
   const lockDir = `${targetPath}.lock`;
   return withFileLock(lockDir, () => {
@@ -242,7 +287,7 @@ export function updateStateFile(mutator: (state: FleetState) => void, statePath?
     mutator(state);
     writeStateUnlocked(state, targetPath);
     return state;
-  });
+  }, lockOpts);
 }
 
 export function listAllFleets({ fleetsDir = FLEETS_DIR, includeLegacy = true }: { fleetsDir?: string; includeLegacy?: boolean } = {}): FleetFile[] {
@@ -421,6 +466,272 @@ export function checkReadyToMerge(
   return { ok, sha: sha || "", required, missing, stale, failed };
 }
 
+export type ReconcileQuestionsResult = {
+  skipped: boolean;
+  reason?: string;
+  checkedFleets: number;
+  checkedQuestions: number;
+  resolved: ResolvedQuestionLogEntry[];
+  keptOpen: { fleetId: string; id: string; reason: string }[];
+};
+
+/**
+ * Evaluates `doneWhen` conditions for open questions across the selected fleet state files.
+ * Conditions run outside the fleet lock (bounded by `budgetMs`, default 8s total).
+ * Auto-answers commit inside each fleet's lock ONLY if the question's `updatedAt` and `doneWhen`
+ * match the evaluated snapshot (fence against concurrent topic replacement).
+ */
+export function reconcileQuestions(
+  targets: StatePath[],
+  {
+    budgetMs = DEFAULT_RECONCILE_BUDGET_MS,
+    minIntervalMs = 0,
+    force = false,
+    now = Date.now(),
+    fleetHome = getFleetHomeDir(),
+  }: {
+    budgetMs?: number;
+    minIntervalMs?: number;
+    force?: boolean;
+    now?: number;
+    fleetHome?: string;
+  } = {},
+): ReconcileQuestionsResult {
+  if (!force && minIntervalMs > 0 && !checkAndTouchReconcileStamp(minIntervalMs, now, fleetHome)) {
+    return { skipped: true, reason: "rate-limited", checkedFleets: 0, checkedQuestions: 0, resolved: [], keptOpen: [] };
+  }
+
+  const ctx = createEvalContext(budgetMs, now);
+  const resolved: ResolvedQuestionLogEntry[] = [];
+  const keptOpen: { fleetId: string; id: string; reason: string }[] = [];
+  let checkedQuestions = 0;
+
+  for (const statePath of targets) {
+    if (!fs.existsSync(statePath)) continue;
+    const snapState = readStateUnlocked(statePath);
+    const candidates = (snapState.questions || []).filter((q) => {
+      if (q.answered) return false;
+      return normalizeQuestion(q).doneWhen.length > 0;
+    });
+    if (candidates.length === 0) continue;
+
+    const toResolve: {
+      id: string;
+      topic?: string;
+      updatedAt: number | undefined;
+      doneWhenJson: string;
+      reason: string;
+    }[] = [];
+
+    for (const rawQ of candidates) {
+      checkedQuestions += 1;
+      const norm = normalizeQuestion(rawQ);
+      const evalRes = evaluateDoneWhen(norm.doneWhen, ctx);
+      if (evalRes.allMet) {
+        toResolve.push({
+          id: rawQ.id,
+          ...(norm.topic ? { topic: norm.topic } : {}),
+          updatedAt: norm.updatedAt,
+          doneWhenJson: JSON.stringify(norm.doneWhen),
+          reason: evalRes.reason,
+        });
+      } else {
+        keptOpen.push({ fleetId: snapState.fleetId, id: rawQ.id, reason: evalRes.reason || "conditions unmet" });
+      }
+    }
+
+    if (toResolve.length === 0) continue;
+
+    const committed: ResolvedQuestionLogEntry[] = [];
+    const remainingMs = Math.max(250, ctx.deadline - Date.now());
+    const lockTimeoutMs = Math.min(1_500, remainingMs);
+    try {
+      updateStateFile((state) => {
+        for (const item of toResolve) {
+          const idx = state.questions.findIndex((q) => {
+            if (q.answered || q.id !== item.id) return false;
+            const cur = normalizeQuestion(q);
+            return cur.updatedAt === item.updatedAt && JSON.stringify(cur.doneWhen) === item.doneWhenJson;
+          });
+          if (idx < 0) continue; // Topic was updated or answered while conditions ran
+          state.questions.splice(idx, 1);
+          state.answeredCount = Number(state.answeredCount || 0) + 1;
+          committed.push({
+            at: new Date(now).toISOString(),
+            fleetId: state.fleetId,
+            id: item.id,
+            ...(item.topic ? { topic: item.topic } : {}),
+            reason: item.reason,
+          });
+        }
+      }, statePath, { timeoutMs: lockTimeoutMs });
+      resolved.push(...committed);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      for (const item of toResolve) {
+        keptOpen.push({ fleetId: snapState.fleetId, id: item.id, reason: `commit skipped: ${msg}` });
+      }
+    }
+  }
+
+  appendResolutionLog(resolved, fleetHome);
+  return {
+    skipped: false,
+    checkedFleets: targets.length,
+    checkedQuestions,
+    resolved,
+    keptOpen,
+  };
+}
+
+export type ArchiveFleetResult =
+  | {
+      ok: true;
+      src: string;
+      dest: string;
+      movedTo?: string;
+      moved: Question[];
+      dropped: Question[];
+    }
+  | {
+      ok: false;
+      code: number;
+      error: string;
+      openOperatorQuestions?: Question[];
+    };
+
+/**
+ * Archives a fleet JSON file into `ARCHIVE_DIR`.
+ * Refuses while open `owner=operator` questions exist (including future `notBefore` items)
+ * unless `moveToFleet` or `dropQuestions` is specified.
+ */
+export function archiveFleet(
+  fleetId: string,
+  {
+    moveToFleet = "",
+    dropQuestions = false,
+    archiveDir = ARCHIVE_DIR,
+  }: { moveToFleet?: string; dropQuestions?: boolean; archiveDir?: string } = {},
+): ArchiveFleetResult {
+  if (!fleetId) return { ok: false, code: 2, error: "archive requires --fleet <id>" };
+  if (moveToFleet && dropQuestions) {
+    return { ok: false, code: 2, error: "archive accepts either --move-questions <fleet> or --drop-questions, not both" };
+  }
+  const srcId = slugifyId(fleetId);
+  const src = fleetFilePath(srcId);
+  if (!fs.existsSync(src)) {
+    return { ok: false, code: 2, error: `Fleet file not found: ${src}` };
+  }
+  const destFleetId = moveToFleet ? slugifyId(moveToFleet) : "";
+  if (destFleetId && destFleetId === srcId) {
+    return { ok: false, code: 2, error: `Cannot move questions to the same fleet being archived (${srcId})` };
+  }
+  const destFleetPath = destFleetId ? fleetFilePath(destFleetId) : null;
+  if (destFleetPath && !fs.existsSync(destFleetPath)) {
+    return {
+      ok: false,
+      code: 2,
+      error: `Destination fleet not found for --move-questions: ${destFleetId} (${destFleetPath})`,
+    };
+  }
+
+  const lockPaths = destFleetPath ? [src, destFleetPath].sort() : [src];
+  const runUnderLocks = <T>(idx: number, fn: () => T): T => {
+    if (idx >= lockPaths.length) return fn();
+    return withFileLock(`${lockPaths[idx]!}.lock`, () => runUnderLocks(idx + 1, fn));
+  };
+
+  return runUnderLocks(0, () => {
+    if (!fs.existsSync(src)) {
+      return { ok: false, code: 2, error: `Fleet file not found: ${src}` };
+    }
+    if (destFleetPath && !fs.existsSync(destFleetPath)) {
+      return {
+        ok: false,
+        code: 2,
+        error: `Destination fleet not found for --move-questions: ${destFleetId} (${destFleetPath})`,
+      };
+    }
+    const srcState = readStateUnlocked(src);
+    const openAll = (srcState.questions || []).filter((q) => !q.answered);
+    const openOperator = openAll.filter((q) => normalizeQuestion(q).owner === "operator");
+
+    if (openOperator.length > 0 && !destFleetPath && !dropQuestions) {
+      const summary = openOperator
+        .map((q) => `${q.id}${q.topic && q.topic !== q.id ? ` (topic: ${q.topic})` : ""}: ${q.text}`)
+        .join("; ");
+      return {
+        ok: false,
+        code: 1,
+        error: `Refusing to archive fleet '${srcId}' with ${openOperator.length} open operator question(s): ${summary}. Re-run with --move-questions <fleet> or --drop-questions.`,
+        openOperatorQuestions: openOperator,
+      };
+    }
+
+    const moved: Question[] = [];
+    const dropped: Question[] = [];
+
+    if (destFleetPath && openAll.length > 0) {
+      const destState = readStateUnlocked(destFleetPath);
+      if (!destState.fleetId) destState.fleetId = destFleetId;
+      const usedIds = new Set(destState.questions.filter((x) => !x.answered).map((x) => x.id));
+      const usedTopics = new Set(
+        destState.questions
+          .filter((x) => !x.answered && typeof x.topic === "string" && x.topic.trim())
+          .map((x) => x.topic!.trim()),
+      );
+      const disambiguate = (base: string, used: Set<string>): string => {
+        if (!used.has(base)) return base;
+        let candidate = `${srcId}:${base}`;
+        let suffix = 2;
+        while (used.has(candidate)) {
+          candidate = `${srcId}:${base}-${suffix++}`;
+        }
+        return candidate;
+      };
+      for (const q of openAll) {
+        const norm = normalizeQuestion(q);
+        const safeId = disambiguate(q.id, usedIds);
+        const safeTopic = norm.topic ? disambiguate(norm.topic, usedTopics) : undefined;
+        usedIds.add(safeId);
+        if (safeTopic) usedTopics.add(safeTopic);
+        const up = upsertQuestion(
+          destState.questions,
+          {
+            id: safeId,
+            text: q.text,
+            kind: norm.kind,
+            owner: norm.owner,
+            ...(safeTopic ? { topic: safeTopic } : {}),
+            ...(norm.notBefore !== undefined ? { notBefore: norm.notBefore } : {}),
+            ...(norm.doneWhen.length > 0 ? { doneWhen: norm.doneWhen } : {}),
+            ...(norm.createdAt !== undefined ? { createdAt: norm.createdAt } : {}),
+            ...(norm.updatedAt !== undefined ? { updatedAt: norm.updatedAt } : {}),
+          },
+          norm.updatedAt ?? norm.createdAt ?? Date.now(),
+        );
+        destState.questions = up.questions;
+        moved.push(up.entry);
+      }
+      writeStateUnlocked(destState, destFleetPath);
+    } else if (dropQuestions && openAll.length > 0) {
+      dropped.push(...openAll);
+    }
+
+    fs.mkdirSync(archiveDir, { recursive: true });
+    const dest = path.join(archiveDir, `${srcId}-${Date.now()}.json`);
+    fs.renameSync(src, dest);
+    return {
+      ok: true,
+      src,
+      dest,
+      ...(destFleetId ? { movedTo: destFleetId } : {}),
+      moved,
+      dropped,
+    };
+  });
+}
+
 function runCli(): void {
   const argv = process.argv.slice(2);
   let fleetFlag = "";
@@ -441,22 +752,27 @@ function runCli(): void {
   const [cmd, ...rest] = cleaned;
   if (!cmd || cmd === "--help" || cmd === "-h") {
     console.log(
-      "Commands: list, show, set-target, set-orch, set-lane, remove-lane, set-gate, carry-gate, check-ready, ask, answer, set-cron, clear-crons, reconcile, archive",
+      "Commands: list, show, set-target, set-orch, set-lane, remove-lane, set-gate, carry-gate, check-ready, ask, answer, reconcile-questions, set-cron, clear-crons, reconcile, archive",
     );
     process.exit(0);
   }
 
   if (cmd === "list") {
-    const fleets = listAllFleets().map(({ path: p, state }) => ({
-      fleetId: state.fleetId,
-      kind: state.kind || "code",
-      targetRepo: state.targetRepo,
-      milestone: state.milestone,
-      activeLanes: state.lanes.filter((l) => ["running", "working", "verifying"].includes(l.status ?? "")).length,
-      doneLanes: state.lanes.filter((l) => l.status === "done").length,
-      openQuestions: state.questions.filter((q) => !q.answered).length,
-      path: p,
-    }));
+    const fleets = listAllFleets().map(({ path: p, state }) => {
+      const open = state.questions.filter((q) => !q.answered);
+      return {
+        fleetId: state.fleetId,
+        kind: state.kind || "code",
+        targetRepo: state.targetRepo,
+        milestone: state.milestone,
+        activeLanes: state.lanes.filter((l) => ["running", "working", "verifying"].includes(l.status ?? "")).length,
+        doneLanes: state.lanes.filter((l) => l.status === "done").length,
+        openQuestions: open.length,
+        openOperatorQuestions: open.filter((q) => normalizeQuestion(q).owner === "operator").length,
+        openCoordinatorQuestions: open.filter((q) => normalizeQuestion(q).owner === "coordinator").length,
+        path: p,
+      };
+    });
     console.log(JSON.stringify({ fleets }, null, 2));
     process.exit(0);
   }
@@ -468,6 +784,16 @@ function runCli(): void {
       fleet: { type: "string" },
       workspace: { type: "string" },
       kind: { type: "string" },
+      owner: { type: "string" },
+      topic: { type: "string" },
+      "not-before": { type: "string" },
+      "done-when": { type: "string", multiple: true },
+      all: { type: "boolean" },
+      force: { type: "boolean" },
+      "min-interval-sec": { type: "string" },
+      "budget-ms": { type: "string" },
+      "move-questions": { type: "string" },
+      "drop-questions": { type: "boolean" },
       repo: { type: "string" },
       cwd: { type: "string" },
       milestone: { type: "string" },
@@ -507,19 +833,50 @@ function runCli(): void {
   }
 
   if (cmd === "archive") {
-    if (!effectiveFleet) {
-      console.error("archive requires --fleet <id>");
+    const res = archiveFleet(effectiveFleet, {
+      moveToFleet: values["move-questions"] || "",
+      dropQuestions: Boolean(values["drop-questions"]),
+    });
+    if (!res.ok) {
+      console.error(res.error);
+      process.exit(res.code);
+    }
+    if (res.moved.length > 0 && res.movedTo) {
+      console.log(`Moved ${res.moved.length} open question(s) to fleet '${res.movedTo}':`);
+      for (const q of res.moved) {
+        console.log(`  - [${q.id}${q.topic && q.topic !== q.id ? ` topic=${q.topic}` : ""}] (${normalizeQuestion(q).owner}) ${q.text}`);
+      }
+    }
+    if (res.dropped.length > 0) {
+      console.log(`Dropped ${res.dropped.length} open question(s):`);
+      for (const q of res.dropped) {
+        console.log(`  - [${q.id}${q.topic && q.topic !== q.id ? ` topic=${q.topic}` : ""}] (${normalizeQuestion(q).owner}) ${q.text}`);
+      }
+    }
+    console.log(`Archived ${res.src} -> ${res.dest}`);
+    process.exit(0);
+  }
+
+  if (cmd === "reconcile-questions") {
+    const targets: StatePath[] = values.all
+      ? listAllFleets().map((f) => nonEmpty(f.path, "fleet path"))
+      : [statePath];
+    const minIntervalSec = values["min-interval-sec"] ? Number(values["min-interval-sec"]) : 0;
+    const budgetMs = values["budget-ms"] ? Number(values["budget-ms"]) : DEFAULT_RECONCILE_BUDGET_MS;
+    if (!Number.isFinite(minIntervalSec) || minIntervalSec < 0) {
+      console.error("--min-interval-sec must be a non-negative number");
       process.exit(2);
     }
-    const src = fleetFilePath(effectiveFleet);
-    if (!fs.existsSync(src)) {
-      console.error(`Fleet file not found: ${src}`);
+    if (!Number.isFinite(budgetMs) || budgetMs < 0) {
+      console.error("--budget-ms must be a non-negative number");
       process.exit(2);
     }
-    fs.mkdirSync(ARCHIVE_DIR, { recursive: true });
-    const dest = path.join(ARCHIVE_DIR, `${slugifyId(effectiveFleet)}-${Date.now()}.json`);
-    fs.renameSync(src, dest);
-    console.log(`Archived ${src} -> ${dest}`);
+    const res = reconcileQuestions(targets, {
+      minIntervalMs: minIntervalSec * 1000,
+      force: Boolean(values.force),
+      budgetMs,
+    });
+    console.log(JSON.stringify(res, null, 2));
     process.exit(0);
   }
 
@@ -633,31 +990,81 @@ function runCli(): void {
     }
 
     case "ask": {
-      const qId = values.id;
+      const qTopic = values.topic?.trim() || undefined;
+      const qId = values.id?.trim() || qTopic;
       const qText = values.text;
       if (!qId || !qText) {
-        console.error("ask requires --id and --text");
+        console.error("ask requires --id (or --topic) and --text");
+        process.exit(2);
+      }
+      let qKind: QuestionKind | undefined;
+      if (values.kind !== undefined) {
+        if (!isQuestionKind(values.kind)) {
+          console.error(`Invalid --kind '${values.kind}' (expected: decision | operator-step | coordinator-todo | info)`);
+          process.exit(2);
+        }
+        qKind = values.kind;
+      }
+      let qOwner: QuestionOwner | undefined;
+      if (values.owner !== undefined) {
+        if (!isQuestionOwner(values.owner)) {
+          console.error(`Invalid --owner '${values.owner}' (expected: operator | coordinator)`);
+          process.exit(2);
+        }
+        qOwner = values.owner;
+      }
+      let notBefore: number | undefined;
+      if (values["not-before"] !== undefined) {
+        const parsed = parseTimestampMs(values["not-before"]);
+        if (parsed === null) {
+          console.error(`Invalid --not-before timestamp: '${values["not-before"]}'`);
+          process.exit(2);
+        }
+        notBefore = parsed;
+      }
+      let doneWhen: DoneWhenCondition[] = [];
+      try {
+        doneWhen = parseDoneWhenArgs(values["done-when"]);
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err));
         process.exit(2);
       }
       updateStateFile((state) => {
-        state.questions = state.questions.filter((q) => q.id !== qId);
-        state.questions.push({ id: qId, text: qText, answered: false });
+        const res = upsertQuestion(state.questions, {
+          id: qId,
+          text: qText,
+          ...(qKind ? { kind: qKind } : {}),
+          ...(qOwner ? { owner: qOwner } : {}),
+          ...(qTopic ? { topic: qTopic } : {}),
+          ...(notBefore !== undefined ? { notBefore } : {}),
+          ...(doneWhen.length > 0 ? { doneWhen } : {}),
+        });
+        state.questions = res.questions;
       }, statePath);
       break;
     }
 
-    case "answer":
-      if (!values.id) {
-        console.error("answer requires --id");
+    case "answer": {
+      const targetId = values.id?.trim() || "";
+      const targetTopic = values.topic?.trim() || "";
+      if (!targetId && !targetTopic) {
+        console.error("answer requires --id or --topic");
         process.exit(2);
       }
       updateStateFile((state) => {
-        if (state.questions.some((q) => q.id === values.id)) {
-          state.questions = state.questions.filter((q) => q.id !== values.id);
-          state.answeredCount = Number(state.answeredCount || 0) + 1;
+        const before = state.questions.length;
+        state.questions = state.questions.filter((q) => {
+          if (targetId && q.id === targetId) return false;
+          if (targetTopic && typeof q.topic === "string" && q.topic.trim() === targetTopic) return false;
+          return true;
+        });
+        const removed = before - state.questions.length;
+        if (removed > 0) {
+          state.answeredCount = Number(state.answeredCount || 0) + removed;
         }
       }, statePath);
       break;
+    }
 
     case "set-cron": {
       const cronName = values.name;

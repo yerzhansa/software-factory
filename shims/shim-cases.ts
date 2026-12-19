@@ -101,11 +101,14 @@ export const SHIM_CASES: ShimSpec[] = [
           { args: ["--fleet", "demo-fleet", "check-ready", "--sha", "0123abcd"] },
           // No hc on PATH: reconcile must leave the lanes alone.
           { args: ["--fleet", "demo-fleet", "reconcile"] },
+          // Structured ask + reconcile-questions parity through the .mjs shim.
+          { args: ["--fleet", "demo-fleet", "ask", "--topic", "shim-topic", "--kind", "decision", "--owner", "operator", "--text", "Shim question"] },
+          { args: ["--fleet", "demo-fleet", "reconcile-questions", "--fleet", "demo-fleet"] },
           // An empty --fleet never resolves to an empty state path.
           { args: ["--fleet=", "show"] },
         ],
         expect: /\S/,
-        mask: [ISO_TIME, /"updatedAt": \d+/g],
+        mask: [ISO_TIME, /"(updatedAt|createdAt)": \d+/g],
         viaSymlink: true,
       },
     ],
